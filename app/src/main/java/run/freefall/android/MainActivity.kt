@@ -112,6 +112,7 @@ class MainActivity : Activity(), AgentBus.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        AgentBus.init(this)
         window.statusBarColor = BG
         window.navigationBarColor = BG
         setContentView(buildUi())

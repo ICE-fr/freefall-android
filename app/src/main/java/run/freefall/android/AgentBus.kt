@@ -31,6 +31,19 @@ object AgentBus {
     private val main = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private var logFile: java.io.File? = null
+
+    /** Mirrors every log line to files/freefall.log for adb/run-as debugging. */
+    fun init(context: android.content.Context) {
+        synchronized(this) {
+            if (logFile == null) {
+                val f = java.io.File(context.applicationContext.filesDir, "freefall.log")
+                // Keep one process worth of log, not an endless file.
+                if (f.length() > 256 * 1024) runCatching { f.delete() }
+                logFile = f
+            }
+        }
+    }
 
     fun addListener(l: Listener) {
         listeners.add(l)
@@ -53,8 +66,11 @@ object AgentBus {
     fun log(line: String) {
         val stamp = synchronized(clock) { clock.format(Date()) }
         val msg = "$stamp  $line"
-        // Also to logcat so `adb logcat -s Freefall` debug is possible.
+        // Also to logcat; some ROMs hide app logs from adb, so mirror to a file too.
         android.util.Log.i("Freefall", line)
+        synchronized(this) {
+            runCatching { logFile?.appendText(msg + "\n") }
+        }
         synchronized(logs) {
             logs.addLast(msg)
             while (logs.size > 300) logs.removeFirst()

@@ -107,6 +107,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     override fun onCreate() {
         super.onCreate()
         instance = this
+        AgentBus.init(this)
         prefs = Prefs(this)
         tts = TextToSpeech(this) { status -> ttsReady = status == TextToSpeech.SUCCESS }
     }
