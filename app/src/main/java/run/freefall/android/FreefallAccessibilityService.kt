@@ -158,10 +158,42 @@ class FreefallAccessibilityService : AccessibilityService() {
      */
     fun typeText(text: String): Boolean {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
-        val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: return false
-        if (!isEditableNode(node)) return false
+        val focused = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null }
+        // Android has no keyboard broadcast: when nothing is focused (e.g. a
+        // launcher search bar), use the first visible editable field on screen.
+        val node = when {
+            focused != null && isEditableNode(focused) -> focused
+            else -> findEditable(root) ?: return false
+        }
+        if (node !== focused) {
+            try {
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            } catch (_: Throwable) {
+            }
+        }
         val existing = if (node.isPassword) "" else node.text?.toString().orEmpty()
         return setNodeText(node, existing + text)
+    }
+
+    /** First visible, non-password editable field in the active window (breadth-first, capped). */
+    private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 400) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isPassword) continue
+            if (isEditableNode(node)) {
+                val visible = try { node.isVisibleToUser } catch (_: Throwable) { false }
+                if (visible) return node
+            }
+            for (i in 0 until node.childCount) {
+                val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                queue.add(child)
+            }
+        }
+        return null
     }
 
     /** Press the IME action (Return / Done / Send) of the focused editable field. */
@@ -199,8 +231,10 @@ class FreefallAccessibilityService : AccessibilityService() {
 
     fun globalAction(name: String): Boolean {
         val action = when (name) {
-            "back", "escape" -> GLOBAL_ACTION_BACK
-            "home" -> GLOBAL_ACTION_HOME
+            "back", "escape", "esc" -> GLOBAL_ACTION_BACK
+            // The planner runs with platform=linux, where Super/Win opens the
+            // app launcher; Android's launcher is the Home screen.
+            "home", "win", "super", "meta", "cmd", "command", "windows" -> GLOBAL_ACTION_HOME
             "recents", "app_switcher", "overview" -> GLOBAL_ACTION_RECENTS
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
             "quicksettings", "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
@@ -361,6 +395,24 @@ class FreefallAccessibilityService : AccessibilityService() {
                 launchOrThrow(view, target)
                 return label
             }
+        }
+        // System apps have localized labels ("设置"), so common English names
+        // resolve through their standard intents instead of label matching.
+        val aliasIntent: Intent? = when (lower) {
+            "settings", "设置", "設定", "系统设置", "系統設定" -> Intent("android.settings.SETTINGS")
+            "camera", "相机", "相機" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            "phone", "dialer", "电话", "電話", "拨号" -> Intent(Intent.ACTION_DIAL)
+            "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+            else -> null
+        }
+        if (aliasIntent != null) {
+            val label = try {
+                pm.resolveActivity(aliasIntent, 0)?.loadLabel(pm)?.toString()
+            } catch (_: Throwable) {
+                null
+            } ?: t
+            launchOrThrow(aliasIntent, target)
+            return label
         }
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = try { pm.queryIntentActivities(launcher, 0) } catch (_: Throwable) { emptyList() }
