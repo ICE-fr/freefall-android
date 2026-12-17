@@ -1,0 +1,767 @@
+package run.freefall.android
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import org.json.JSONObject
+import run.freefall.android.core.BadCommand
+import run.freefall.android.core.BrainClient
+import run.freefall.android.core.BrainListener
+import run.freefall.android.core.CommandResult
+import run.freefall.android.core.Commands
+import run.freefall.android.core.DisplayInfo
+import run.freefall.android.core.Draw
+import run.freefall.android.core.FrameMappings
+import run.freefall.android.core.Line
+import run.freefall.android.core.Mapping
+import run.freefall.android.core.Mode
+import run.freefall.android.core.WireCommand
+import run.freefall.android.core.parseEndpoint
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Foreground service (mediaProjection + microphone) that owns the whole
+ * client session: the WebSocket to the Freefall brain, the screen stream, the
+ * push-to-talk microphone, the overlay and the command queue.
+ */
+class FreefallService : Service(), BrainListener, ScreenCapture.Listener, FreefallAccessibilityService.Listener {
+
+    companion object {
+        const val ACTION_START = "run.freefall.android.action.START"
+        const val ACTION_STOP = "run.freefall.android.action.STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_URL = "url"
+        const val EXTRA_MODE = "mode"
+        const val EXTRA_CONSENT = "consent"
+        const val EXTRA_SPEAK = "speak"
+        private const val CHANNEL = "freefall_agent"
+        private const val NOTIF_ID = 41
+
+        @Volatile
+        var instance: FreefallService? = null
+            private set
+    }
+
+    private lateinit var prefs: Prefs
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "freefall-exec").apply { isDaemon = true }
+    }
+
+    private val frames = FrameMappings(16)
+    private val queueLock = Any()
+    private val queue = ArrayDeque<WireCommand>()
+    private var draining = false
+    private var generation = 0
+
+    private var client: BrainClient? = null
+    private var capture: ScreenCapture? = null
+    private var overlay: OverlayController? = null
+    private var recorder: VoiceRecorder? = null
+    private var executor: Executor? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private var sessionMode: Mode = Mode.DRY_RUN
+    private var driveConsent = false
+    private var speakReplies = false
+    private var screenW = 0
+    private var screenH = 0
+    private var running = false
+    private var shuttingDown = false
+
+    @Volatile
+    private var stopped = false
+    private var frameSeq = 0
+    private val audioSeq = AtomicInteger(0)
+
+    private var brainLabel = "Idle"
+    private var brainDetail: String? = null
+
+    private var lastPointerX = 0.0
+    private var lastPointerY = 0.0
+    private var lastStateSentAt = -10.0
+    private var lastFrontmostApp: String? = null
+    private var lastFrontmostBundle: String? = null
+    private var lastFocusRole: String? = null
+    private var lastFocusTitle: String? = null
+
+    private val stateFlush = Runnable { sendStateNow() }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        prefs = Prefs(this)
+        tts = TextToSpeech(this) { status -> ttsReady = status == TextToSpeech.SUCCESS }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                shutdown("已停止")
+                stopSelf()
+            }
+            ACTION_START -> startAgent(intent)
+            else -> if (!running) stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        shutdown(null)
+        instance = null
+        tts?.shutdown()
+        tts = null
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    private fun startAgent(intent: Intent) {
+        if (running) shutdown(null)
+        val url = intent.getStringExtra(EXTRA_URL) ?: prefs.brainUrl
+        val mode = Mode.parse(intent.getStringExtra(EXTRA_MODE) ?: prefs.mode.wire) ?: prefs.mode
+        val consent = intent.getBooleanExtra(EXTRA_CONSENT, prefs.driveConsent)
+        speakReplies = intent.getBooleanExtra(EXTRA_SPEAK, prefs.speakReplies)
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+
+        // Android 14 requires the mediaProjection FGS type to be live before
+        // getMediaProjection(); do this first, before anything else can fail.
+        createChannel()
+        val notif = buildNotification("正在连接…")
+        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+        startForeground(NOTIF_ID, notif, types)
+
+        if (data == null || resultCode != Activity.RESULT_OK) {
+            failAndStop("没有拿到录屏授权")
+            return
+        }
+
+        sessionMode = mode
+        driveConsent = consent
+        stopped = false
+        frameSeq = 0
+        audioSeq.set(0)
+        brainLabel = "Idle"
+        brainDetail = null
+        lastFrontmostApp = null
+        lastFrontmostBundle = null
+        lastFocusRole = null
+        lastFocusTitle = null
+        synchronized(frames) { frames.clear() }
+
+        val ov = OverlayController(this, prefs, overlayCallbacks)
+        val attached = ov.attach()
+        overlay = ov
+        if (attached) ov.setLabel("Idle", null)
+
+        val (w, h) = ScreenCapture.screenSize(this)
+        screenW = w
+        screenH = h
+        lastPointerX = w / 2.0
+        lastPointerY = h / 2.0
+
+        val caps = ArrayList<String>()
+        caps.add("ax.query")
+        if (attached) {
+            caps.add("draw")
+            caps.add("draw.visible")
+        }
+        val c = BrainClient(
+            url = url,
+            clientName = "freefall-android/0.1.0",
+            displays = listOf(DisplayInfo(1, w.toDouble(), h.toDouble(), 1.0)),
+            capabilities = caps,
+            listener = this,
+        )
+        client = c
+        executor = Executor(
+            frames = frames,
+            ax = { FreefallAccessibilityService.instance },
+            now = { c.now() },
+            onPointer = { x, y -> onPointerMoved(x, y) },
+        )
+        recorder = VoiceRecorder(
+            context = this,
+            onChunk = { chunk -> c.sendAudio(audioSeq.getAndIncrement(), chunk) },
+            onError = { msg -> AgentBus.log("麦克风：$msg") },
+        )
+        FreefallAccessibilityService.listener = this
+
+        val cap = ScreenCapture(this, { c.now() }, this)
+        capture = cap
+        val captureOk = cap.start(resultCode, data, w, h)
+        if (!captureOk) {
+            if (!shuttingDown) failAndStop("无法开始录屏")
+            return
+        }
+
+        running = true
+        AgentBus.update {
+            AgentBus.State(running = true, label = "Idle", detail = null, session = null, info = null, error = null)
+        }
+        val ep = parseEndpoint(url)
+        if (prefs.embeddedBrain && ep != null && ep.loopback) {
+            AgentBus.log("启动内置 brain（127.0.0.1:${ep.port}，provider=${prefs.provider}，decider=${prefs.decider}）…")
+            updateNotification("正在启动内置 brain…")
+            try {
+                EmbeddedBrain.ensureStarted(this)
+            } catch (e: Throwable) {
+                failAndStop("内置 brain 初始化失败：${e.message ?: e.javaClass.simpleName}")
+                return
+            }
+            EmbeddedBrain.start(
+                EmbeddedBrain.Options(
+                    home = filesDir.absolutePath,
+                    host = "127.0.0.1",
+                    port = ep.port,
+                    provider = prefs.provider,
+                    decider = prefs.decider,
+                    stt = prefs.stt,
+                    env = brainEnv(),
+                ),
+                onLog = { line -> AgentBus.log("[brain] $line") },
+                onDone = { ok, err ->
+                    main.post {
+                        if (!running || shuttingDown || client !== c) return@post
+                        if (ok) {
+                            AgentBus.log("内置 brain 已就绪，连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
+                            updateNotification("正在连接 $url")
+                            c.connect(mode, consent, confirmations = attached)
+                        } else {
+                            failAndStop("内置 brain 启动失败：${err ?: "未知错误"}")
+                        }
+                    }
+                },
+            )
+        } else {
+            if (prefs.embeddedBrain) {
+                AgentBus.log("Brain 地址不是本机回环（127.0.0.1/localhost），跳过内置 brain，直接连接 $url")
+            }
+            AgentBus.log("连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
+            updateNotification("正在连接 $url")
+            c.connect(mode, consent, confirmations = attached)
+        }
+    }
+
+    /** Keys and extra KEY=VALUE lines from settings, passed to the embedded brain's environment. */
+    private fun brainEnv(): Map<String, String> {
+        val env = LinkedHashMap<String, String>()
+        if (prefs.openrouterKey.isNotBlank()) env["OPENROUTER_API_KEY"] = prefs.openrouterKey
+        if (prefs.openaiKey.isNotBlank()) env["OPENAI_API_KEY"] = prefs.openaiKey
+        if (prefs.deepseekKey.isNotBlank()) env["DEEPSEEK_API_KEY"] = prefs.deepseekKey
+        for (raw in prefs.extraEnv.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val i = line.indexOf('=')
+            if (i <= 0) continue
+            val k = line.substring(0, i).trim()
+            val v = line.substring(i + 1).trim()
+            if (Regex("[A-Za-z_][A-Za-z0-9_]*").matches(k) && v.isNotEmpty()) env[k] = v
+        }
+        return env
+    }
+
+    private fun shutdown(message: String?) {
+        if (shuttingDown) return
+        shuttingDown = true
+        try {
+            val wasActive = running || client != null || capture != null || overlay != null
+            running = false
+            stopped = true
+            generation++
+            synchronized(queueLock) { queue.clear() }
+            FreefallAccessibilityService.listener = null
+            if (recorder?.active == true) recorder?.stop()
+            recorder = null
+            overlay?.cancelConfirm()
+            overlay?.detach()
+            overlay = null
+            EmbeddedBrain.stop()
+            val c = client
+            client = null
+            c?.close()
+            val cap = capture
+            capture = null
+            cap?.stop()
+            executor = null
+            synchronized(frames) { frames.clear() }
+            brainLabel = "Idle"
+            brainDetail = null
+            if (message != null) AgentBus.log(message)
+            if (wasActive || message != null) {
+                AgentBus.update {
+                    AgentBus.State(running = false, label = "Idle", detail = null, session = it.session, info = it.info, error = message)
+                }
+            }
+        } finally {
+            shuttingDown = false
+        }
+    }
+
+    private fun failAndStop(message: String) {
+        shutdown(message)
+        stopSelf()
+    }
+
+    // ------------------------------------------------------------ activity / overlay API
+
+    fun sendText(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        val c = client
+        if (!running || c == null || c.session == null || c.closed) {
+            AgentBus.log("尚未连接到 brain，无法发送")
+            return
+        }
+        stopped = false
+        c.sendTextRequest(t)
+    }
+
+    fun startTalk() {
+        if (!running) {
+            AgentBus.log("请先在 Freefall 中启动代理")
+            return
+        }
+        val rec = recorder ?: return
+        if (rec.active) return
+        stopped = false
+        dropPending("user-input", "bad_command: interrupted by the user")
+        audioSeq.set(0)
+        if (!rec.start()) return
+        overlay?.setMicActive(true)
+        refreshLabel()
+    }
+
+    fun stopTalk() {
+        val rec = recorder ?: return
+        if (!rec.active) return
+        rec.stop()
+        overlay?.setMicActive(false)
+        runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
+        brainLabel = "Thinking"
+        refreshLabel()
+    }
+
+    fun stopEverything() {
+        stopped = true
+        val rec = recorder
+        if (rec?.active == true) {
+            rec.stop()
+            overlay?.setMicActive(false)
+            runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
+        }
+        dropPending("escape", "bad_command: interrupted by the user")
+        brainLabel = "Paused"
+        brainDetail = "已停止（音量下键 ×2）"
+        refreshLabel()
+        AgentBus.log("已停止：音量下键连按两次")
+    }
+
+    fun updateDriveConsent(consent: Boolean) {
+        driveConsent = consent
+        client?.updateDriveConsent(consent)
+    }
+
+    private val overlayCallbacks = object : OverlayController.Callbacks {
+        override fun onMicDown() = startTalk()
+
+        override fun onMicUp() = stopTalk()
+
+        override fun onOpenApp() {
+            main.post {
+                val i = Intent(this@FreefallService, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                runCatching { startActivity(i) }
+            }
+        }
+
+        override fun onStopAll() = stopEverything()
+
+        override fun onConfirmReply(confirmId: String, approved: Boolean) {
+            client?.sendConfirmReply(confirmId, approved)
+            AgentBus.log(if (approved) "已确认执行" else "已取消")
+        }
+    }
+
+    // ------------------------------------------------------------ labels / state
+
+    private fun refreshLabel() {
+        val shown = when {
+            recorder?.active == true -> "Listening"
+            brainLabel.isNullOrEmpty() || brainLabel == "Listening" -> "Idle"
+            else -> brainLabel
+        }
+        overlay?.setLabel(shown, brainDetail)
+        AgentBus.update { it.copy(label = shown, detail = brainDetail) }
+        updateNotification("$shown${brainDetail?.let { d -> " · $d" } ?: ""}")
+    }
+
+    private fun onPointerMoved(x: Double, y: Double) {
+        lastPointerX = x
+        lastPointerY = y
+        scheduleState()
+    }
+
+    private fun scheduleState() {
+        val c = client ?: return
+        if (c.session == null || c.closed) return
+        val wait = 0.3 - (c.now() - lastStateSentAt)
+        if (wait <= 0) {
+            sendStateNow()
+        } else {
+            main.removeCallbacks(stateFlush)
+            main.postDelayed(stateFlush, (wait * 1000).toLong() + 10)
+        }
+    }
+
+    private fun sendStateNow() {
+        val c = client ?: return
+        if (c.session == null || c.closed) return
+        lastStateSentAt = c.now()
+        c.sendClientState(
+            held = emptyList(),
+            frontmostApp = lastFrontmostApp,
+            frontmostBundle = lastFrontmostBundle,
+            pointerX = lastPointerX,
+            pointerY = lastPointerY,
+            consent = driveConsent,
+            axFocusRole = lastFocusRole,
+            axFocusTitle = lastFocusTitle,
+        )
+    }
+
+    // ------------------------------------------------------------ accessibility listener
+
+    override fun onForegroundChanged(app: String, pkg: String, focusRole: String?, focusTitle: String?) {
+        main.post {
+            lastFrontmostApp = app
+            lastFrontmostBundle = pkg
+            lastFocusRole = focusRole
+            lastFocusTitle = focusTitle
+            scheduleState()
+        }
+    }
+
+    override fun onStopGesture() {
+        main.post { stopEverything() }
+    }
+
+    override fun onAccessibilityReadyChanged(ready: Boolean) {
+        AgentBus.log(if (ready) "无障碍服务已连接" else "无障碍服务已断开")
+    }
+
+    // ------------------------------------------------------------ brain listener
+
+    override fun onOpen() {
+        AgentBus.log("WebSocket 已连接，发送 session.create…")
+    }
+
+    override fun onSessionCreated(
+        session: String,
+        brain: String,
+        provider: String?,
+        decider: String?,
+        stt: String?,
+        voiceLocal: Boolean,
+    ) {
+        val info = buildString {
+            append("brain=").append(brain)
+            provider?.let { append(" · provider=").append(it) }
+            decider?.let { append(" · decider=").append(it) }
+            stt?.let { append(" · stt=").append(it) }
+            if (voiceLocal) append(" · 本地语音识别")
+        }
+        AgentBus.update { it.copy(running = true, session = session, info = info, error = null) }
+        AgentBus.log("会话已建立 session=$session（$info）")
+        updateNotification("已连接 · $brain")
+        sendStateNow()
+    }
+
+    override fun onLabel(label: String, detail: String?) {
+        // "Listening" is the brain's resting label; like "Paused" it means the
+        // user took over, so pending commands are dropped (LabelUpdated in the schema).
+        if (label == "Listening" || label == "Paused") {
+            dropPending("user-input", "bad_command: interrupted by the user")
+        }
+        brainLabel = label
+        brainDetail = detail
+        main.post { refreshLabel() }
+    }
+
+    override fun onSay(text: String) {
+        if (text.isBlank()) return
+        overlay?.say(text)
+        AgentBus.log("说：$text")
+        if (speakReplies && ttsReady) {
+            main.post { runCatching { tts?.speak(text.take(600), TextToSpeech.QUEUE_FLUSH, null, "freefall-say") } }
+        }
+    }
+
+    override fun onTask(taskId: String, state: String, title: String, notes: List<String>) {
+        val note = notes.lastOrNull()?.takeIf { it.isNotBlank() }
+        AgentBus.log("任务 ${taskId.ifEmpty { "-" }} [$state] $title${note?.let { " — ${it.take(160)}" } ?: ""}")
+    }
+
+    override fun onCommands(cmds: List<WireCommand>) {
+        if (cmds.isEmpty()) return
+        synchronized(queueLock) {
+            queue.addAll(cmds)
+            if (!draining) {
+                draining = true
+                worker.execute { drainQueue() }
+            }
+        }
+    }
+
+    override fun onConfirmRequest(confirmId: String, summary: String, countdownS: Double) {
+        AgentBus.log("请求确认：$summary")
+        val ov = overlay
+        if (ov != null && ov.isAttached) {
+            ov.showConfirm(confirmId, summary, countdownS)
+        } else {
+            // No overlay to ask with: the protocol default is deny.
+            client?.sendConfirmReply(confirmId, false)
+        }
+    }
+
+    override fun onSafety(cmdId: String, target: Pair<Double, Double>?, risk: Double?, outcome: String?, withdrawn: Boolean) {
+        val bits = buildList {
+            add(cmdId)
+            outcome?.let { add(it) }
+            risk?.let { add("risk=" + String.format(Locale.US, "%.2f", it)) }
+            if (withdrawn) add("withdrawn")
+        }
+        AgentBus.log("安全检查 ${bits.joinToString(" ")}")
+    }
+
+    override fun onAxQuery(queryId: String?, app: String?) {
+        if (queryId.isNullOrEmpty()) return
+        worker.execute { answerAxQuery(queryId, app) }
+    }
+
+    override fun onError(code: String, message: String) {
+        AgentBus.log("brain 错误 [$code] $message")
+        if (code != "speech_fallback") {
+            AgentBus.update { it.copy(error = "$code: $message") }
+        }
+    }
+
+    override fun onInkDraw(shape: String, params: JSONObject, color: String?, ttlMs: Long?) {
+        // ink.draw is the brain's transient "about to act here" pulse; the
+        // action itself arrives as a command, so nothing is drawn here.
+    }
+
+    override fun onClosed(reason: String?) {
+        if (shuttingDown) return
+        AgentBus.log("连接已关闭${reason?.let { "：$it" } ?: ""}")
+        main.post { failAndStop("连接已关闭${reason?.let { "：$it" } ?: ""}") }
+    }
+
+    override fun onFailure(error: String) {
+        if (shuttingDown) return
+        AgentBus.log("连接失败：$error")
+        main.post { failAndStop("连接失败：$error") }
+    }
+
+    // ------------------------------------------------------------ command queue
+
+    private fun dropPending(scope: String, errorMessage: String?) {
+        val c = client ?: return
+        val ids: List<String>
+        synchronized(queueLock) {
+            ids = queue.map { it.cmdId }
+            queue.clear()
+            generation++
+        }
+        if (ids.isEmpty() && scope != "escape") return
+        if (errorMessage != null && ids.isNotEmpty()) {
+            c.sendResults(ids.map { CommandResult(it, false, c.now(), error = errorMessage) })
+        }
+        c.sendNack(scope, ids, emptyList())
+    }
+
+    private fun drainQueue() {
+        while (true) {
+            val next: WireCommand
+            synchronized(queueLock) {
+                next = queue.removeFirstOrNull() ?: run {
+                    draining = false
+                    return
+                }
+            }
+            val c = client ?: continue
+            val parsed = try {
+                Commands.parse(next.line)
+            } catch (_: BadCommand) {
+                null
+            }
+            if (parsed is Line.Wait) {
+                // Wait pauses the queue; a takeover drops the rest.
+                try {
+                    Thread.sleep(parsed.ms.coerceIn(0, Commands.MAX_WAIT_MS))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+            val result = runCommand(next)
+            c.sendResults(listOf(result))
+        }
+    }
+
+    private fun runCommand(cmd: WireCommand): CommandResult {
+        val c = client
+        val at = c?.now() ?: 0.0
+        if (stopped) return CommandResult(cmd.cmdId, false, at, error = "bad_command: stopped by the user")
+        val trimmed = cmd.line.trim()
+        val word = trimmed.takeWhile { it.isLetterOrDigit() || it == '_' }.lowercase(Locale.US)
+        if (word.startsWith("el_")) {
+            return CommandResult(cmd.cmdId, false, at, error = "bad_command: element drawings need ax.elements")
+        }
+        if (word in Draw.VERBS || word in Draw.ALIASES) return runDraw(cmd, at)
+        val ex = executor ?: return CommandResult(cmd.cmdId, false, at, error = "bad_command: not connected")
+        return ex.run(cmd, sessionMode, driveConsent, stopped)
+    }
+
+    private fun runDraw(cmd: WireCommand, at: Double): CommandResult {
+        val ov = overlay
+        if (ov == null || !ov.isAttached) return CommandResult(cmd.cmdId, false, at, error = "draw_paused")
+        val spec = try {
+            Draw.parse(cmd.line)
+        } catch (e: BadCommand) {
+            return CommandResult(cmd.cmdId, false, at, error = "bad_command: ${e.message}")
+        } ?: return CommandResult(cmd.cmdId, false, at, error = "bad_command: not a drawing")
+        val seq = cmd.frameSeq ?: cmd.seq
+        val mapping = (if (seq != null) synchronized(frames) { frames.get(seq) } else null)
+            ?: synchronized(frames) { frames.newest() }
+            ?: return CommandResult(cmd.cmdId, false, at, error = "no_frame_mapping")
+        return when (spec.verb) {
+            "clear" -> {
+                ov.clearDrawings()
+                CommandResult(cmd.cmdId, true, at, observed = JSONObject().put("via", "overlay"))
+            }
+            "erase" -> {
+                if (spec.id != null) {
+                    ov.eraseDrawing(spec.id)
+                } else if (spec.x != null && spec.y != null && spec.w != null && spec.h != null) {
+                    ov.eraseRect(spec.x, spec.y, spec.w, spec.h, mapping)
+                }
+                CommandResult(cmd.cmdId, true, at, observed = JSONObject().put("via", "overlay"))
+            }
+            else -> {
+                if (ov.addDrawing(spec, mapping)) {
+                    CommandResult(cmd.cmdId, true, at, observed = JSONObject().put("via", "overlay"))
+                } else {
+                    CommandResult(cmd.cmdId, false, at, error = "draw_limit")
+                }
+            }
+        }
+    }
+
+    private fun answerAxQuery(queryId: String, app: String?) {
+        val c = client ?: return
+        val svc = FreefallAccessibilityService.instance
+        val fw = capture?.captureW ?: 0
+        val fh = capture?.captureH ?: 0
+        val elements = if (svc != null && fw > 0 && fh > 0) {
+            try {
+                svc.collectElements(screenW, screenH, fw, fh)
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        c.sendAxResult(queryId, app ?: svc?.currentLabel(), elements, if (fw > 0 && fh > 0) fw to fh else null)
+    }
+
+    // ------------------------------------------------------------ screen capture listener
+
+    override fun onFrame(jpeg: ByteArray, width: Int, height: Int, captured: Double, scale: Double) {
+        if (!running || shuttingDown) return
+        val c = client ?: return
+        if (c.session == null || c.closed) return
+        val seq = synchronized(frames) {
+            frameSeq += 1
+            frames.put(frameSeq, Mapping(doubleArrayOf(0.0, 0.0, screenW.toDouble(), screenH.toDouble()), width, height))
+            frameSeq
+        }
+        c.sendFrame(seq, jpeg, width, height, captured, scale)
+    }
+
+    override fun onCaptureStopped(reason: String) {
+        if (!running || shuttingDown) return
+        main.post { failAndStop("录屏已停止：$reason") }
+    }
+
+    override fun onCaptureError(message: String) {
+        if (shuttingDown) return
+        AgentBus.log("录屏错误：$message")
+        if (running) main.post { failAndStop("录屏错误：$message") }
+    }
+
+    // ------------------------------------------------------------ notification
+
+    private fun createChannel() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            val ch = NotificationChannel(CHANNEL, "Freefall 代理", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "屏幕/语音代理运行状态"
+            ch.setShowBadge(false)
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Freefall")
+            .setContentText(text)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun updateNotification(text: String) {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildNotification(text))
+        }
+    }
+}

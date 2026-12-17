@@ -1,0 +1,236 @@
+package run.freefall.android.core
+
+import kotlin.math.roundToLong
+
+enum class Button { LEFT, RIGHT, MIDDLE }
+enum class Mode(val wire: String) {
+    DRY_RUN("dry-run"), BACKGROUND("background"), DRIVE("drive"), GUIDE("guide");
+
+    companion object {
+        fun parse(s: String): Mode? = entries.firstOrNull { it.wire == s }
+    }
+}
+
+class BadCommand(message: String) : Exception(message)
+
+/**
+ * The command grammar from the brain (`computer.commands` lines), ported from
+ * clients/core/src/lines.rs so Android reads lines exactly as the macOS,
+ * Windows and Linux clients do.
+ */
+sealed class Line {
+    data class Move(val x: Long, val y: Long) : Line()
+    data class Click(val x: Long, val y: Long, val button: Button, val count: Int) : Line()
+    data class DoubleClick(val x: Long, val y: Long) : Line()
+    data class Drag(val x1: Long, val y1: Long, val x2: Long, val y2: Long) : Line()
+    data class Scroll(val x: Long, val y: Long, val dx: Long, val dy: Long) : Line()
+    data class TypeText(val text: String) : Line()
+    data class Press(val keys: List<String>) : Line()
+    data class Hold(val key: String) : Line()
+    data class Release(val key: String) : Line()
+    data class Wait(val ms: Long) : Line()
+    data class PressElement(val n: Int) : Line()
+    data class TypeElement(val n: Int, val text: String) : Line()
+    data class FocusElement(val n: Int) : Line()
+    data class Open(val target: String) : Line()
+    data class NoInput(val verb: String) : Line()
+
+    fun isElement(): Boolean = this is PressElement || this is TypeElement || this is FocusElement
+    fun point(): Pair<Long, Long>? = when (this) {
+        is Move -> x to y
+        is Click -> x to y
+        is DoubleClick -> x to y
+        is Scroll -> x to y
+        is Drag -> x1 to y1
+        else -> null
+    }
+    fun postsInput(): Boolean = this !is NoInput && this !is Wait
+}
+
+object Commands {
+    const val MAX_TYPE_CHARS = 2_000
+    const val MAX_WAIT_MS = 10_000L
+    const val MAX_OPEN_CHARS = 200
+
+    private fun isWord(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+
+    private fun tokens(rest: String): List<String> =
+        rest.split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
+
+    /** Whole or decimal number in i32 range, rounded half to even (like Python round). */
+    internal fun parseNumber(tok: String?): Long {
+        val t = tok ?: throw BadCommand("missing number")
+        val unsigned = if (t.startsWith('-')) t.substring(1) else t
+        val parts = unsigned.split('.', limit = 2)
+        val whole = parts[0]
+        val part = if (parts.size > 1) parts[1] else "0"
+        if (whole.isEmpty() || part.isEmpty() || !whole.all { it in '0'..'9' } || !part.all { it in '0'..'9' }) {
+            throw BadCommand("not a number")
+        }
+        val v = t.toDoubleOrNull() ?: throw BadCommand("not a number")
+        if (v < Int.MIN_VALUE.toDouble() || v > Int.MAX_VALUE.toDouble()) throw BadCommand("number out of range")
+        return Math.rint(v).toLong()
+    }
+
+    private fun unquote(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty() || (s[0] != '"' && s[0] != '\'')) return s
+        val quote = s[0]
+        var escaped = false
+        var closed = false
+        for (i in 1 until s.length) {
+            val c = s[i]
+            if (!escaped && c == quote) { closed = true; break }
+            escaped = !escaped && c == '\\'
+        }
+        if (!closed) throw BadCommand("unterminated string")
+        if (s.length < 2 || s.last() != quote) return s
+        val out = StringBuilder()
+        var i = 1
+        val end = s.length - 1
+        while (i < end) {
+            val c = s[i++]
+            if (c != '\\') { out.append(c); continue }
+            if (i >= end) { out.append('\\'); break }
+            when (val e = s[i++]) {
+                'n' -> out.append('\n')
+                't' -> out.append('\t')
+                '"', '\'', '\\' -> out.append(e)
+                else -> { out.append('\\'); out.append(e) }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun typed(text: String): String {
+        when {
+            text.isEmpty() -> throw BadCommand("type needs text")
+            text.length > MAX_TYPE_CHARS -> throw BadCommand("text too long")
+        }
+        return text
+    }
+
+    private fun combo(rest: String): List<String> {
+        if (!rest.contains('+')) {
+            return listOf((tokens(rest).firstOrNull() ?: throw BadCommand("missing key")).lowercase())
+        }
+        val text = rest.filterNot { it.isWhitespace() }.lowercase()
+        var keys = text.split('+')
+        if (text.endsWith("++")) {
+            keys = keys.take((keys.size - 2).coerceAtLeast(0)) + "+"
+        }
+        if (keys.any { it.isEmpty() }) throw BadCommand("empty key in combo")
+        return keys
+    }
+
+    private fun canonical(verb: String): String = when (verb) {
+        "doubleclick", "double_click", "dblclick" -> "double"
+        "rightclick", "right_click" -> "click"
+        "mouse_move", "hover" -> "move"
+        "key", "hotkey", "keypress" -> "press"
+        "sleep" -> "wait"
+        "finish" -> "done"
+        "write" -> "type"
+        else -> verb
+    }
+
+    private fun isQuoted(s: String): Boolean =
+        s.length >= 2 && (s[0] == '"' || s[0] == '\'') && s.last() == s[0]
+
+    private fun elementId(rest: String): Pair<Int, String> {
+        if (!rest.startsWith("#")) throw BadCommand("missing #N")
+        val digits = rest.substring(1)
+        var end = 0
+        while (end < digits.length && digits[end] in '0'..'9') end++
+        val n = digits.substring(0, end).toIntOrNull() ?: throw BadCommand("bad element id")
+        val tail = digits.substring(end).trim()
+        if (n !in 1..100_000 || (tail.isNotEmpty() && isWord(tail[0]))) throw BadCommand("bad element id")
+        return n to tail
+    }
+
+    private fun element(verb: String, right: Boolean, rest: String): Line {
+        val (n, tail) = elementId(rest)
+        if (verb == "type") {
+            if (!isQuoted(tail)) throw BadCommand("type #N needs quoted text")
+            return Line.TypeElement(n, typed(unquote(tail)))
+        }
+        if (right || tail.isNotEmpty()) throw BadCommand("$verb #N takes no options")
+        return if (verb == "focus") Line.FocusElement(n) else Line.PressElement(n)
+    }
+
+    fun parse(line: String): Line {
+        val text = line.trim()
+        if (text.isEmpty()) throw BadCommand("empty line")
+        var end = 0
+        while (end < text.length && (text[end] in 'a'..'z' || text[end] in 'A'..'Z' || text[end] == '_')) end++
+        val word = text.substring(0, end)
+        val rest0 = text.substring(end)
+        if (rest0.isNotEmpty() && isWord(rest0[0])) {
+            throw BadCommand("unknown verb ${text.split(Regex("\\s+")).firstOrNull().orEmpty()}")
+        }
+        val lower = word.lowercase()
+        val right = lower == "rightclick" || lower == "right_click"
+        val verb = canonical(lower)
+        val rest = rest0.trim()
+        if (verb == "focus" || ((verb == "press" || verb == "click" || verb == "type") && rest.startsWith("#"))) {
+            return element(verb, right, rest)
+        }
+        val quoted = if (rest.startsWith(":")) rest.substring(1) else rest
+        val toks = tokens(rest)
+        return when (verb) {
+            "move" -> Line.Move(parseNumber(toks.getOrNull(0)), parseNumber(toks.getOrNull(1)))
+            "click" -> {
+                val x = parseNumber(toks.getOrNull(0)); val y = parseNumber(toks.getOrNull(1))
+                var button = if (right) Button.RIGHT else Button.LEFT
+                var count = 1
+                for (t in toks.drop(2)) {
+                    when (t.lowercase()) {
+                        "left" -> button = Button.LEFT
+                        "right" -> button = Button.RIGHT
+                        "middle" -> button = Button.MIDDLE
+                        "x1" -> count = 1
+                        "x2" -> count = 2
+                        "x3" -> count = 3
+                        else -> throw BadCommand("unknown click option $t")
+                    }
+                }
+                Line.Click(x, y, button, count)
+            }
+            "double" -> Line.DoubleClick(parseNumber(toks.getOrNull(0)), parseNumber(toks.getOrNull(1)))
+            "drag" -> Line.Drag(
+                parseNumber(toks.getOrNull(0)), parseNumber(toks.getOrNull(1)),
+                parseNumber(toks.getOrNull(2)), parseNumber(toks.getOrNull(3)),
+            )
+            "scroll" -> Line.Scroll(
+                parseNumber(toks.getOrNull(0)), parseNumber(toks.getOrNull(1)),
+                parseNumber(toks.getOrNull(2)), parseNumber(toks.getOrNull(3)),
+            )
+            "type" -> Line.TypeText(typed(unquote(quoted)))
+            "press" -> Line.Press(combo(rest))
+            "hold", "release" -> {
+                var key = (toks.firstOrNull() ?: throw BadCommand("missing key")).lowercase()
+                if (key == "mouse") {
+                    val button = toks.getOrNull(1)?.lowercase() ?: "left"
+                    if (button !in setOf("left", "right", "middle")) throw BadCommand("unknown mouse button \"$button\"")
+                    key = "mouse_$button"
+                }
+                if (verb == "hold") Line.Hold(key) else Line.Release(key)
+            }
+            "wait" -> {
+                val ms = parseNumber(toks.getOrNull(0))
+                if (ms < 0 || ms > MAX_WAIT_MS) throw BadCommand("wait out of range")
+                Line.Wait(ms)
+            }
+            "open" -> {
+                val target = unquote(quoted)
+                if (target.isBlank() || target.length > MAX_OPEN_CHARS || target.any { it.code < 0x20 || it.code == 0x7f }) {
+                    throw BadCommand("open needs an app or folder name")
+                }
+                Line.Open(target)
+            }
+            "inspect", "say", "done", "note", "task", "point" -> Line.NoInput(verb)
+            "" -> throw BadCommand("empty line")
+            else -> throw BadCommand("unknown verb $verb")
+        }
+    }
+}

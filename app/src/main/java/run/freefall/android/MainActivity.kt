@@ -1,0 +1,636 @@
+package run.freefall.android
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import run.freefall.android.core.Mode
+
+/**
+ * Freefall for Android: configuration + permission checklist + start/stop,
+ * push-to-talk and typed input, live status and client log. The agent itself
+ * runs in [FreefallService] as a foreground service.
+ */
+class MainActivity : Activity(), AgentBus.Listener {
+    companion object {
+        private const val REQ_CAPTURE = 1001
+        private const val REQ_MIC = 1002
+        private const val REQ_NOTIF = 1003
+
+        private val BG = Color.parseColor("#0B0D12")
+        private val CARD = Color.parseColor("#151924")
+        private val FIELD = Color.parseColor("#0F121B")
+        private val BORDER = Color.parseColor("#2A3245")
+        private val TEXT = Color.parseColor("#EDEFF5")
+        private val MUTED = Color.parseColor("#9AA3B2")
+        private val ACCENT = Color.parseColor("#5B8CFF")
+        private val OK_GREEN = Color.parseColor("#30D158")
+        private val WARN = Color.parseColor("#FF9F0A")
+        private val DANGER = Color.parseColor("#FF6B6B")
+    }
+
+    private lateinit var prefs: Prefs
+    private lateinit var urlInput: EditText
+    private lateinit var modeGroup: RadioGroup
+    private lateinit var modeDesc: TextView
+    private lateinit var consentCheck: CheckBox
+    private lateinit var speakCheck: CheckBox
+    private lateinit var statusText: TextView
+    private lateinit var infoText: TextView
+    private lateinit var logText: TextView
+    private lateinit var startBtn: TextView
+    private lateinit var stopBtn: TextView
+    private lateinit var pttBtn: TextView
+    private lateinit var input: EditText
+    private lateinit var sendBtn: TextView
+    private lateinit var embeddedCheck: CheckBox
+    private lateinit var providerInput: EditText
+    private lateinit var deciderInput: EditText
+    private lateinit var sttInput: EditText
+    private lateinit var openrouterInput: EditText
+    private lateinit var openaiInput: EditText
+    private lateinit var deepseekInput: EditText
+    private lateinit var extraEnvInput: EditText
+    private val permStatus = HashMap<String, TextView>()
+    private val logBuffer = StringBuilder()
+
+    private val dp get() = resources.displayMetrics.density
+
+    private fun d(v: Int): Int = (v * dp).toInt()
+
+    private fun rounded(color: Int, radiusDp: Float, strokeColor: Int? = null, strokeDp: Float = 1f): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radiusDp * dp
+            if (strokeColor != null) setStroke((strokeDp * dp).toInt().coerceAtLeast(1), strokeColor)
+        }
+
+    private fun textView(text: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun action(text: String, bg: Int, fg: Int, stroke: Int? = null): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(fg)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = rounded(bg, 12f, stroke)
+            setPadding(d(14), d(10), d(14), d(10))
+            isClickable = true
+            isFocusable = true
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        setContentView(buildUi())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AgentBus.addListener(this)
+        updatePerms()
+    }
+
+    override fun onPause() {
+        AgentBus.removeListener(this)
+        prefs.brainUrl = urlInput.text.toString()
+        saveBrainSettings()
+        super.onPause()
+    }
+
+    private fun saveBrainSettings() {
+        prefs.embeddedBrain = embeddedCheck.isChecked
+        prefs.provider = providerInput.text.toString()
+        prefs.decider = deciderInput.text.toString()
+        prefs.stt = sttInput.text.toString()
+        prefs.openrouterKey = openrouterInput.text.toString()
+        prefs.openaiKey = openaiInput.text.toString()
+        prefs.deepseekKey = deepseekInput.text.toString()
+        prefs.extraEnv = extraEnvInput.text.toString()
+    }
+
+    // ------------------------------------------------------------ UI
+
+    private fun buildUi(): View {
+        val scroll = ScrollView(this).apply { setBackgroundColor(BG) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(16), d(18), d(16), d(28))
+        }
+        scroll.addView(
+            root,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        root.addView(textView("Freefall", 26f, TEXT, bold = true))
+        root.addView(textView("语音 + 屏幕代理 · Android 客户端（连接 Freefall brain）", 13f, MUTED).apply {
+            setPadding(0, d(2), 0, d(14))
+        })
+
+        // --- status
+        root.addView(card {
+            addView(textView("状态", 12f, MUTED, bold = true))
+            statusText = textView("未运行", 19f, MUTED, bold = true).apply { setPadding(0, d(4), 0, d(2)) }
+            addView(statusText)
+            infoText = textView("服务未启动", 12f, MUTED).apply { setLineSpacing(0f, 1.15f) }
+            addView(infoText)
+        })
+
+        // --- brain address
+        root.addView(card {
+            addView(textView("Brain 地址", 12f, MUTED, bold = true))
+            addView(textView("内置 brain 运行时保持默认 ws://127.0.0.1:8765/v1/session；关闭内置 brain 后可填电脑地址 ws://电脑IP:8765/v1/session，或用 adb reverse tcp:8765 tcp:8765", 11f, MUTED).apply {
+                setPadding(0, d(2), 0, d(8))
+            })
+            urlInput = EditText(this@MainActivity).apply {
+                setText(prefs.brainUrl)
+                setTextColor(TEXT)
+                setHintTextColor(MUTED)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                isSingleLine = true
+                background = rounded(FIELD, 10f, BORDER)
+                setPadding(d(12), d(10), d(12), d(10))
+            }
+            addView(urlInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(textView("启动后再修改地址或模式，需要停止并重新开始。", 11f, MUTED).apply {
+                setPadding(0, d(6), 0, 0)
+            })
+        })
+
+        // --- embedded brain
+        root.addView(card {
+            addView(textView("内置 brain（服务器已随 APK 打包）", 12f, MUTED, bold = true))
+            addView(textView("在本机运行原版 freefall serve（Python 3.13 + websockets/httpx/Pillow）。需要模型 API Key 和联网；地址须是本机回环。", 11f, MUTED).apply {
+                setPadding(0, d(2), 0, d(6))
+            })
+            embeddedCheck = CheckBox(this@MainActivity).apply {
+                text = "在手机内运行 brain（无需电脑）"
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isChecked = prefs.embeddedBrain
+                buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+            }
+            addView(embeddedCheck)
+            addView(fieldLabel("Planner（provider）"))
+            providerInput = field(prefs.provider, "openrouter:anthropic/claude-haiku-5.5")
+            addView(providerInput)
+            addView(fieldLabel("安全判定（decider）"))
+            deciderInput = field(prefs.decider, "openai:gpt-6-luna")
+            addView(deciderInput)
+            addView(fieldLabel("语音转写（stt）"))
+            sttInput = field(prefs.stt, "openai:gpt-4o-mini-transcribe（填 off 关闭语音）")
+            addView(sttInput)
+            addView(fieldLabel("OPENROUTER_API_KEY"))
+            openrouterInput = field(prefs.openrouterKey, "sk-or-…", secret = true)
+            addView(openrouterInput)
+            addView(fieldLabel("OPENAI_API_KEY"))
+            openaiInput = field(prefs.openaiKey, "sk-…", secret = true)
+            addView(openaiInput)
+            addView(fieldLabel("DEEPSEEK_API_KEY"))
+            deepseekInput = field(prefs.deepseekKey, "sk-…（配 DeepSeek：provider 填 deepseek:deepseek-flash）", secret = true)
+            addView(deepseekInput)
+            addView(textView("DeepSeek 示例：provider=deepseek:deepseek-flash，decider=local（或 structured:deepseek:deepseek-flash），stt=deepseek:asr。deepseek-v4-pro 是纯文本模型，不能看屏幕。", 11f, MUTED).apply {
+                setPadding(0, d(6), 0, 0)
+            })
+            addView(fieldLabel("其他环境变量（每行 KEY=VALUE，可选）"))
+            addView(textView("如 ANTHROPIC_API_KEY=…、GEMINI_API_KEY=…、DEEPSEEK_API_KEY=…、AI_GATEWAY_API_KEY=…；也可覆盖 FREEFALL_* 配置。", 11f, MUTED))
+            extraEnvInput = field(prefs.extraEnv, "ANTHROPIC_API_KEY=…", secret = false, multiLine = true)
+            addView(extraEnvInput)
+            addView(textView("Key 保存在本应用私有 SharedPreferences 中（未加密）。关闭内置 brain 时以上配置不生效。", 11f, MUTED).apply {
+                setPadding(0, d(6), 0, 0)
+            })
+        })
+
+        // --- mode
+        root.addView(card {
+            addView(textView("安全模式", 12f, MUTED, bold = true))
+            modeGroup = RadioGroup(this@MainActivity).apply { orientation = RadioGroup.VERTICAL }
+            val items = listOf(
+                Mode.DRY_RUN to "仅预览（dry-run）— 只规划，不操作",
+                Mode.BACKGROUND to "后台辅助（background）— 纯无障碍操作",
+                Mode.DRIVE to "驾驶（drive）— 允许直接点击和滑动",
+                Mode.GUIDE to "指导（guide）— 只解释和标注，绝不操作",
+            )
+            for ((mode, label) in items) {
+                val rb = RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = label
+                    tag = mode
+                    setTextColor(TEXT)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                }
+                modeGroup.addView(rb)
+                if (mode == prefs.mode) modeGroup.check(rb.id)
+            }
+            addView(modeGroup)
+            modeDesc = textView("", 12f, MUTED).apply { setPadding(d(4), d(4), 0, 0) }
+            addView(modeDesc)
+            modeGroup.setOnCheckedChangeListener { group, checkedId ->
+                val mode = group.findViewById<RadioButton>(checkedId)?.tag as? Mode ?: return@setOnCheckedChangeListener
+                prefs.mode = mode
+                renderModeDesc(mode)
+            }
+            renderModeDesc(prefs.mode)
+
+            consentCheck = CheckBox(this@MainActivity).apply {
+                text = "我同意 Drive 模式下由代理直接操作屏幕（可随时取消勾选）"
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isChecked = prefs.driveConsent
+                buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                setPadding(0, d(8), 0, 0)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.driveConsent = checked
+                    FreefallService.instance?.updateDriveConsent(checked)
+                }
+            }
+            addView(consentCheck)
+
+            speakCheck = CheckBox(this@MainActivity).apply {
+                text = "用系统 TTS 朗读 say 回复"
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isChecked = prefs.speakReplies
+                buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                setOnCheckedChangeListener { _, checked -> prefs.speakReplies = checked }
+            }
+            addView(speakCheck)
+        })
+
+        // --- permissions
+        root.addView(card {
+            addView(textView("权限清单（对应 macOS 版的辅助功能 / 录屏 / 麦克风授权）", 12f, MUTED, bold = true).apply {
+                setPadding(0, 0, 0, d(6))
+            })
+            addView(permRow("mic", "麦克风", "按住说话（24 kHz PCM16）必选", "授权") {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            })
+            addView(permRow("overlay", "悬浮窗", "状态胶囊 / 说话气泡 / 确认条 / 绘图", "授权") {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            })
+            addView(permRow("a11y", "无障碍服务", "读取界面、点击、输入、滚动；音量下键 ×2 停止", "去开启") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            })
+            addView(permRow("notif", "通知", "前台服务通知（Android 13+ 可选）", "授权") {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+                } else {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
+            })
+        })
+
+        // --- start / stop
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            startBtn = action("开始（授权录屏）", ACCENT, Color.WHITE).apply {
+                setOnClickListener { startFlow() }
+            }
+            stopBtn = action("停止", Color.parseColor("#222838"), TEXT, BORDER).apply {
+                setOnClickListener {
+                    stopService(Intent(this@MainActivity, FreefallService::class.java))
+                    AgentBus.log("正在停止…")
+                }
+            }
+            addView(startBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = d(10)
+            })
+        })
+
+        // --- talk
+        root.addView(card {
+            setPadding(d(14), d(12), d(14), d(14))
+            addView(textView("按住说话（松开后发送给 brain 转写）", 12f, MUTED, bold = true))
+            pttBtn = action("按住说话", Color.parseColor("#1C2A4D"), Color.WHITE, ACCENT).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setPadding(d(14), d(18), d(14), d(18))
+                setOnTouchListener { v, e ->
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            v.alpha = 0.7f
+                            val svc = FreefallService.instance
+                            if (svc != null && AgentBus.state.running) svc.startTalk() else AgentBus.log("请先启动代理")
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            v.alpha = 1f
+                            v.performClick()
+                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            v.alpha = 1f
+                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                setOnClickListener {}
+            }
+            addView(pttBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(8)
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                input = EditText(this@MainActivity).apply {
+                    setHint("或输入请求，例如：打开设置并关闭蓝牙")
+                    setHintTextColor(MUTED)
+                    setTextColor(TEXT)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    background = rounded(FIELD, 10f, BORDER)
+                    setPadding(d(12), d(10), d(12), d(10))
+                    maxLines = 4
+                }
+                sendBtn = action("发送", ACCENT, Color.WHITE).apply {
+                    setOnClickListener { sendTyped() }
+                }
+                addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = d(8)
+                })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(10)
+            })
+        })
+
+        // --- log
+        root.addView(card {
+            addView(textView("日志", 12f, MUTED, bold = true).apply { setPadding(0, 0, 0, d(6)) })
+            logText = textView("", 11f, Color.parseColor("#A9B4C6")).apply {
+                typeface = Typeface.MONOSPACE
+                setLineSpacing(0f, 1.15f)
+                setTextIsSelectable(true)
+            }
+            addView(logText)
+        })
+
+        if (logBuffer.isEmpty()) logBuffer.append("就绪。授权后点击「开始」，brain 运行在电脑上。\n")
+        logText.text = logBuffer
+        return scroll
+    }
+
+    private fun card(build: LinearLayout.() -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 16f, Color.parseColor("#232A3A"))
+            setPadding(d(14), d(12), d(14), d(12))
+            build()
+        }.also { c ->
+            // layout params must be set once the view gets a parent; wrap in a container
+            c.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(12) }
+        }
+
+    private fun fieldLabel(text: String): TextView =
+        textView(text, 11f, MUTED).apply { setPadding(0, d(8), 0, d(4)) }
+
+    private fun field(value: String, hint: String, secret: Boolean = false, multiLine: Boolean = false): EditText =
+        EditText(this).apply {
+            setText(value)
+            setHint(hint)
+            setHintTextColor(MUTED)
+            setTextColor(TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.MONOSPACE
+            inputType = when {
+                multiLine -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+            if (multiLine) {
+                minLines = 2
+                maxLines = 6
+            } else {
+                isSingleLine = true
+                setSelection(text.length)
+            }
+            background = rounded(FIELD, 10f, BORDER)
+            setPadding(d(12), d(9), d(12), d(9))
+        }
+
+    private fun renderModeDesc(mode: Mode) {
+        modeDesc.text = when (mode) {
+            Mode.DRY_RUN -> "dry-run：brain 只把计划发回，本机不执行任何操作，ack 里带上 planned 列表。"
+            Mode.BACKGROUND -> "background：只通过无障碍服务操作（按节点点击、插入文字、滚动、打开应用），不注入指针手势。需要开启无障碍服务。"
+            Mode.DRIVE -> "drive：允许代理用无障碍手势真实点击、长按、滑动和输入。必须勾选下方同意，且需开启无障碍服务。"
+            Mode.GUIDE -> "guide：brain 只解释、说话和标注，任何操作类指令都会在客户端被拒绝。"
+        }
+    }
+
+    private fun permRow(key: String, title: String, detail: String, btnLabel: String, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, d(6), 0, d(6))
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(textView(title, 14f, TEXT, bold = true))
+        col.addView(textView(detail, 11f, MUTED))
+        val status = textView("…", 12f, MUTED, bold = true)
+        permStatus[key] = status
+        col.addView(status)
+        val btn = action(btnLabel, Color.parseColor("#222838"), TEXT, BORDER).apply {
+            setOnClickListener { onClick() }
+        }
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = d(8)
+        })
+        return row
+    }
+
+    // ------------------------------------------------------------ permissions
+
+    private fun accessibilityEnabled(): Boolean {
+        val setting = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val cn = ComponentName(this, FreefallAccessibilityService::class.java)
+        val full = cn.flattenToString()
+        val short = cn.flattenToShortString()
+        return setting.split(':').any { it.equals(full, true) || it.equals(short, true) }
+    }
+
+    private fun setPerm(key: String, ok: Boolean, optionalMissing: Boolean = false) {
+        val s = permStatus[key] ?: return
+        when {
+            ok -> {
+                s.text = "✓ 已授权"
+                s.setTextColor(OK_GREEN)
+            }
+            optionalMissing -> {
+                s.text = "未开启（可选）"
+                s.setTextColor(MUTED)
+            }
+            else -> {
+                s.text = "未授权"
+                s.setTextColor(WARN)
+            }
+        }
+    }
+
+    private fun updatePerms() {
+        setPerm("mic", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        setPerm("overlay", Settings.canDrawOverlays(this))
+        setPerm("a11y", FreefallAccessibilityService.isReady() || accessibilityEnabled())
+        val notifOk = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        setPerm("notif", notifOk, optionalMissing = true)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        updatePerms()
+        if (requestCode == REQ_MIC) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            AgentBus.log(if (granted) "已授予麦克风权限" else "麦克风权限未授予：按住说话不可用")
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun selectedMode(): Mode {
+        val rb = modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)
+        return rb?.tag as? Mode ?: Mode.DRY_RUN
+    }
+
+    private fun startFlow() {
+        val url = urlInput.text.toString().trim()
+        if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
+            toast("Brain 地址需以 ws:// 或 wss:// 开头")
+            return
+        }
+        prefs.brainUrl = url
+        val mode = selectedMode()
+        prefs.mode = mode
+        prefs.driveConsent = consentCheck.isChecked
+        prefs.speakReplies = speakCheck.isChecked
+        saveBrainSettings()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            toast("请先授予麦克风权限")
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        if (mode == Mode.DRIVE && !consentCheck.isChecked) {
+            toast("Drive 模式需要勾选“我同意…”")
+            return
+        }
+        if ((mode == Mode.BACKGROUND || mode == Mode.DRIVE) && !(FreefallAccessibilityService.isReady() || accessibilityEnabled())) {
+            AgentBus.log("提示：无障碍服务未开启，点击/输入/滚动类指令会被拒绝（no_target_app）")
+        }
+        if (mode == Mode.DRIVE && !Settings.canDrawOverlays(this)) {
+            AgentBus.log("提示：悬浮窗未授权，将不发送确认请求（风险操作会按拒绝处理），也不显示绘图")
+        }
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        @Suppress("DEPRECATION")
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+    }
+
+    @Deprecated("Activity result API not used to keep the project free of AndroidX")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_CAPTURE) return
+        if (resultCode != RESULT_OK || data == null) {
+            AgentBus.log("已取消录屏授权")
+            return
+        }
+        val i = Intent(this, FreefallService::class.java)
+            .setAction(FreefallService.ACTION_START)
+            .putExtra(FreefallService.EXTRA_RESULT_CODE, resultCode)
+            .putExtra(FreefallService.EXTRA_RESULT_DATA, data)
+            .putExtra(FreefallService.EXTRA_URL, prefs.brainUrl)
+            .putExtra(FreefallService.EXTRA_MODE, prefs.mode.wire)
+            .putExtra(FreefallService.EXTRA_CONSENT, prefs.driveConsent)
+            .putExtra(FreefallService.EXTRA_SPEAK, prefs.speakReplies)
+        startForegroundService(i)
+    }
+
+    private fun sendTyped() {
+        val t = input.text.toString().trim()
+        if (t.isEmpty()) return
+        val svc = FreefallService.instance
+        if (svc == null || !AgentBus.state.running) {
+            toast("请先点击「开始」")
+            return
+        }
+        svc.sendText(t)
+        input.setText("")
+    }
+
+    // ------------------------------------------------------------ AgentBus
+
+    override fun onState(state: AgentBus.State) {
+        statusText.text = if (state.running) {
+            state.label + (state.detail?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+        } else {
+            "未运行"
+        }
+        statusText.setTextColor(
+            when {
+                !state.running -> MUTED
+                state.label == "Paused" || state.label == "Waiting for you" -> WARN
+                state.label == "Listening" || state.label == "Working" || state.label == "Thinking" -> OK_GREEN
+                else -> TEXT
+            },
+        )
+        val info = buildList {
+            state.session?.takeIf { it.isNotBlank() }?.let { add("会话 $it") }
+            state.info?.takeIf { it.isNotBlank() }?.let { add(it) }
+            state.error?.takeIf { it.isNotBlank() }?.let { add("⚠ $it") }
+        }.joinToString("\n").ifEmpty { "服务未启动" }
+        infoText.text = info
+        startBtn.alpha = if (state.running) 0.45f else 1f
+        stopBtn.alpha = if (state.running) 1f else 0.45f
+        pttBtn.alpha = if (state.running) 1f else 0.55f
+        input.isEnabled = state.running
+        sendBtn.alpha = if (state.running) 1f else 0.45f
+    }
+
+    override fun onLog(line: String) {
+        logBuffer.append(line).append('\n')
+        if (logBuffer.length > 9000) logBuffer.delete(0, logBuffer.length - 6500)
+        logText.text = logBuffer
+    }
+}
