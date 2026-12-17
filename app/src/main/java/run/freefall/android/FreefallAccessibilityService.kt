@@ -396,53 +396,71 @@ class FreefallAccessibilityService : AccessibilityService() {
                 return label
             }
         }
-        // System apps have localized labels ("设置"), so common English names
-        // resolve through their standard intents instead of label matching.
-        val aliasIntent: Intent? = when (lower) {
-            "settings", "设置", "設定", "系统设置", "系統設定" -> Intent("android.settings.SETTINGS")
-            "camera", "相机", "相機" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-            "phone", "dialer", "电话", "電話", "拨号" -> Intent(Intent.ACTION_DIAL)
-            "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
-            else -> null
-        }
-        if (aliasIntent != null) {
-            val label = try {
-                pm.resolveActivity(aliasIntent, 0)?.loadLabel(pm)?.toString()
-            } catch (_: Throwable) {
-                null
-            } ?: t
-            launchOrThrow(aliasIntent, target)
-            return label
-        }
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = try { pm.queryIntentActivities(launcher, 0) } catch (_: Throwable) { emptyList() }
+        fun launchMatch(ri: android.content.pm.ResolveInfo): String {
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).apply {
+                component = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            val label = ri.loadLabel(pm)?.toString() ?: target
+            launchOrThrow(launch, target)
+            return label
+        }
         val matches = resolved.filter { ri ->
             val label = ri.loadLabel(pm)?.toString().orEmpty()
             label.equals(t, ignoreCase = true) ||
                 ri.activityInfo.packageName.equals(t, ignoreCase = true) ||
                 ri.activityInfo.name.equals(t, ignoreCase = true)
         }
-        if (matches.isEmpty()) {
-            val direct = pm.getLaunchIntentForPackage(t)
-            if (direct != null) {
-                val label = try { pm.getApplicationLabel(pm.getApplicationInfo(t, 0)).toString() } catch (_: Throwable) { t }
-                launchOrThrow(direct, target)
+        if (matches.isNotEmpty()) {
+            val packages = matches.map { it.activityInfo.packageName }.distinct()
+            if (packages.size > 1) {
+                throw BadOpen("\"$target\" matches more than one app; use the package name")
+            }
+            return launchMatch(matches.first())
+        }
+        // Localized system apps ("设置", "时钟"): an English/Chinese alias first
+        // finds a launcher app by package keyword, then falls back to the
+        // standard intent (e.g. Settings even when only "设置" exists).
+        val aliasKeywords: List<String>? = when (lower) {
+            "settings", "设置", "設定", "系统设置", "系統設定" -> listOf("settings")
+            "camera", "相机", "相機" -> listOf("camera")
+            "phone", "dialer", "电话", "電話", "拨号" -> listOf("dialer", "phone")
+            "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> listOf("clock", "alarm")
+            else -> null
+        }
+        if (aliasKeywords != null) {
+            val byPkg = resolved.filter { ri ->
+                val p = ri.activityInfo.packageName.lowercase()
+                aliasKeywords.any { p.contains(it) }
+            }
+            val pkgs = byPkg.map { it.activityInfo.packageName }.distinct()
+            if (pkgs.size == 1) return launchMatch(byPkg.first())
+            val aliasIntent: Intent? = when (lower) {
+                "settings", "设置", "設定", "系统设置", "系統設定" -> Intent("android.settings.SETTINGS")
+                "camera", "相机", "相機" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                "phone", "dialer", "电话", "電話", "拨号" -> Intent(Intent.ACTION_DIAL)
+                "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                else -> null
+            }
+            if (aliasIntent != null) {
+                val label = try {
+                    pm.resolveActivity(aliasIntent, 0)?.loadLabel(pm)?.toString()
+                } catch (_: Throwable) {
+                    null
+                } ?: t
+                launchOrThrow(aliasIntent, target)
                 return label
             }
-            throw BadOpen("no app or domain named \"$target\"")
         }
-        val packages = matches.map { it.activityInfo.packageName }.distinct()
-        if (packages.size > 1) {
-            throw BadOpen("\"$target\" matches more than one app; use the package name")
+        val direct = pm.getLaunchIntentForPackage(t)
+        if (direct != null) {
+            val label = try { pm.getApplicationLabel(pm.getApplicationInfo(t, 0)).toString() } catch (_: Throwable) { t }
+            launchOrThrow(direct, target)
+            return label
         }
-        val best = matches.first()
-        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).apply {
-            component = ComponentName(best.activityInfo.packageName, best.activityInfo.name)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        val label = best.loadLabel(pm)?.toString() ?: target
-        launchOrThrow(launch, target)
-        return label
+        throw BadOpen("no app or domain named \"$target\"")
     }
 
     private fun launchOrThrow(intent: Intent, target: String) {

@@ -70,7 +70,7 @@ class Executor(
                 else -> err(cmd, "bad_command: guide mode never acts")
             }
         } catch (e: FreefallAccessibilityService.AxFail) {
-            err(cmd, e.code)
+            err(cmd, if (e.message.isNullOrBlank()) e.code else "${e.code}: ${e.message}")
         } catch (e: FreefallAccessibilityService.BadOpen) {
             err(cmd, "bad_command: ${e.message}")
         } catch (e: IllegalArgumentException) {
