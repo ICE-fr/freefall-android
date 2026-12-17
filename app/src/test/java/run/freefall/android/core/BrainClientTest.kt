@@ -339,4 +339,94 @@ class BrainClientTest {
             ws.close()
         }
     }
+
+    @Test fun ownerTokenIsProvedBeforeSessionCreatedIsAccepted() {
+        val ws = MiniWsServer()
+        try {
+            val token = "k".repeat(32)
+            val created = CountDownLatch(1)
+            val failed = LinkedBlockingQueue<String>()
+            val says = LinkedBlockingQueue<String>()
+            val listener = object : BrainListener {
+                override fun onSessionCreated(session: String, brain: String, provider: String?, decider: String?, stt: String?, voiceLocal: Boolean) {
+                    created.countDown()
+                }
+
+                override fun onSay(text: String) {
+                    says.put(text)
+                }
+
+                override fun onFailure(error: String) {
+                    failed.put(error)
+                }
+            }
+            val client = BrainClient(
+                url = "ws://127.0.0.1:${ws.port}/v1/session",
+                displays = listOf(DisplayInfo(1, 1080.0, 2400.0, 1.0)),
+                capabilities = listOf("ax.query"),
+                listener = listener,
+            )
+            client.connect(Mode.DRIVE, driveConsent = true, confirmations = true, ownerToken = token)
+
+            val create = JSONObject(String(ws.next().bytes)).getJSONObject("data")
+            assertEquals("drive", create.getString("mode"))
+            assertTrue(create.getBoolean("drive_consent"))
+            val nonce = create.getString("owner_nonce")
+            assertEquals(64, nonce.length)
+            assertEquals(Owner.proofForApp(token, nonce), create.getString("owner_proof"))
+
+            // Before session.created is verified, other brain events are ignored.
+            ws.sendText(
+                JSONObject().put("type", "say").put("id", "evt_1").put("session", "sess_1").put("ts", 1.0)
+                    .put("data", JSONObject().put("text", "not verified yet")),
+            )
+            Thread.sleep(150)
+            assertTrue(says.isEmpty())
+
+            // Wrong owner_proof is refused and never reaches onSessionCreated.
+            ws.sendText(
+                JSONObject().put("type", "session.created").put("id", "evt_2").put("session", "sess_1").put("ts", 1.1)
+                    .put("data", JSONObject().put("session", "sess_1").put("brain", "freefall 0.3.0").put("owner_proof", "00".repeat(32))),
+            )
+            val why = failed.poll(4, TimeUnit.SECONDS) ?: throw AssertionError("mismatched owner_proof must fail")
+            assertTrue(why.contains("owner"))
+            assertFalse(created.await(100, TimeUnit.MILLISECONDS))
+            client.close()
+        } finally {
+            ws.close()
+        }
+
+        val ws2 = MiniWsServer()
+        try {
+            val token = "k".repeat(32)
+            val created = CountDownLatch(1)
+            val listener = object : BrainListener {
+                override fun onSessionCreated(session: String, brain: String, provider: String?, decider: String?, stt: String?, voiceLocal: Boolean) {
+                    created.countDown()
+                }
+            }
+            val client = BrainClient(
+                url = "ws://127.0.0.1:${ws2.port}/v1/session",
+                displays = listOf(DisplayInfo(1, 1080.0, 2400.0, 1.0)),
+                capabilities = listOf("ax.query"),
+                listener = listener,
+            )
+            client.connect(Mode.DRIVE, driveConsent = true, confirmations = true, ownerToken = token)
+            val create = JSONObject(String(ws2.next().bytes)).getJSONObject("data")
+            val nonce = create.getString("owner_nonce")
+            ws2.sendText(
+                JSONObject().put("type", "session.created").put("id", "evt_1").put("session", "sess_1").put("ts", 1.0)
+                    .put(
+                        "data",
+                        JSONObject().put("session", "sess_1").put("brain", "freefall 0.3.0")
+                            .put("owner_proof", Owner.proofForBrain(token, nonce)),
+                    ),
+            )
+            assertTrue("correct owner_proof must be accepted", created.await(4, TimeUnit.SECONDS))
+            assertEquals("sess_1", client.session)
+            client.close()
+        } finally {
+            ws2.close()
+        }
+    }
 }

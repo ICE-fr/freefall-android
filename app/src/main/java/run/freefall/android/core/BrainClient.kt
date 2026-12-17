@@ -112,12 +112,19 @@ class BrainClient(
     @Volatile private var closing = false
     private var mode: Mode = Mode.DRY_RUN
     @Volatile private var driveConsent = false
+    @Volatile private var ownerToken: String? = null
+    @Volatile private var ownerNonce: String? = null
+    // Until the brain proves it holds our owner token, only session.created is read.
+    @Volatile private var verified = true
 
     fun now(): Double = (System.nanoTime() - started) / 1_000_000_000.0
 
-    fun connect(mode: Mode, driveConsent: Boolean, confirmations: Boolean = true) {
+    fun connect(mode: Mode, driveConsent: Boolean, confirmations: Boolean = true, ownerToken: String? = null) {
         this.mode = mode
         this.driveConsent = driveConsent
+        this.ownerToken = ownerToken
+        this.ownerNonce = null
+        this.verified = ownerToken == null
         closed = false
         closing = false
         val request = Request.Builder().url(url).build()
@@ -138,6 +145,12 @@ class BrainClient(
                     .put("capabilities", JSONArray(capabilities))
                     .put("confirmations", confirmations)
                 if (mode == Mode.DRIVE) data.put("drive_consent", driveConsent)
+                val token = ownerToken
+                if (token != null) {
+                    val nonce = Owner.randomHex()
+                    ownerNonce = nonce
+                    data.put("owner_nonce", nonce).put("owner_proof", Owner.proofForApp(token, nonce))
+                }
                 sendRaw("session.create", data)
             }
 
@@ -302,6 +315,21 @@ class BrainClient(
         val env = JSONObject(text)
         val type = env.optString("type")
         val d = env.optJSONObject("data") ?: JSONObject()
+        if (type == "session.created" && !verified) {
+            val token = ownerToken
+            val nonce = ownerNonce
+            val got = d.optStringOrNull("owner_proof")
+            if (token == null || nonce == null || got == null || !Owner.matches(Owner.proofForBrain(token, nonce), got)) {
+                closed = true
+                closing = true
+                runCatching { ws?.close(1008, "owner proof mismatch") }
+                listener.onFailure("brain 未通过 owner 校验（不是本应用启动的 brain，或 token 不一致）")
+                return
+            }
+            verified = true
+        } else if (!verified) {
+            return
+        }
         when (type) {
             "session.created" -> {
                 session = env.optString("session").takeIf { it.isNotEmpty() && it != "null" }

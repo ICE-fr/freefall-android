@@ -27,6 +27,7 @@ import run.freefall.android.core.FrameMappings
 import run.freefall.android.core.Line
 import run.freefall.android.core.Mapping
 import run.freefall.android.core.Mode
+import run.freefall.android.core.Owner
 import run.freefall.android.core.WireCommand
 import run.freefall.android.core.parseEndpoint
 import java.util.Locale
@@ -231,6 +232,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
         val ep = parseEndpoint(url)
         if (prefs.embeddedBrain && ep != null && ep.loopback) {
+            // The brain only grants Drive mode / confirmations off to the app
+            // that started it, proved by HMAC over a fresh nonce with this token.
+            val ownerToken = Owner.randomHex()
             AgentBus.log("启动内置 brain（127.0.0.1:${ep.port}，provider=${prefs.provider}，decider=${prefs.decider}）…")
             updateNotification("正在启动内置 brain…")
             try {
@@ -247,7 +251,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     provider = prefs.provider,
                     decider = prefs.decider,
                     stt = prefs.stt,
-                    env = brainEnv(),
+                    env = brainEnv() + (Owner.TOKEN_ENV to ownerToken),
                 ),
                 onLog = { line -> AgentBus.log("[brain] $line") },
                 onDone = { ok, err ->
@@ -256,7 +260,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                         if (ok) {
                             AgentBus.log("内置 brain 已就绪，连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
                             updateNotification("正在连接 $url")
-                            c.connect(mode, consent, confirmations = attached)
+                            c.connect(mode, consent, confirmations = attached, ownerToken = ownerToken)
                         } else {
                             failAndStop("内置 brain 启动失败：${err ?: "未知错误"}")
                         }

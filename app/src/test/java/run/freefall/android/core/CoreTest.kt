@@ -78,6 +78,16 @@ class CoreTest {
         assertNull(parseEndpoint("not a url"))
     }
 
+    @Test fun ownerProofsMatchTheBrainsHmac() {
+        val token = "t".repeat(32)
+        val nonce = "n".repeat(32)
+        assertEquals("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349", Owner.proofForApp(token, nonce))
+        assertEquals("7347298f512ba4252d77c5c7b308848cf08b82624d70ba197e0e83f342a32351", Owner.proofForBrain(token, nonce))
+        assertTrue(Owner.matches("abc", "abc"))
+        assertFalse(Owner.matches("abc", "abd"))
+        assertEquals(64, Owner.randomHex().length)
+    }
+
     @Test fun displayInfoJsonMatchesProtocol() {
         val d = DisplayInfo(1, 1080.0, 2400.0, 1.0).toJson()
         assertEquals(1, d.getInt("id"))
