@@ -167,10 +167,7 @@ class Executor(
                 if (line.keys.size != 1) {
                     throw FreefallAccessibilityService.AxFail("background_focus", "key combos need Drive mode on Android")
                 }
-                if (!svc.globalAction(line.keys[0])) {
-                    throw FreefallAccessibilityService.AxFail("bad_command", "key \"${line.keys[0]}\" is not available in Background mode")
-                }
-                ok(cmd, "ax-press")
+                ok(cmd, pressKey(svc, line.keys[0]))
             }
             is Line.Drag, is Line.Hold, is Line.Release ->
                 throw FreefallAccessibilityService.AxFail("background_focus", "pointer input needs Drive mode on Android")
@@ -238,10 +235,7 @@ class Executor(
                 if (line.keys.size != 1) {
                     throw FreefallAccessibilityService.AxFail("bad_command", "key combo \"${line.keys.joinToString("+")}\" is not available on Android")
                 }
-                if (!svc.globalAction(line.keys[0])) {
-                    throw FreefallAccessibilityService.AxFail("bad_command", "key \"${line.keys[0]}\" is not available on Android")
-                }
-                ok(cmd, "ax-press")
+                ok(cmd, pressKey(svc, line.keys[0]))
             }
             is Line.Hold, is Line.Release ->
                 throw FreefallAccessibilityService.AxFail("bad_command", "hold/release is not available on Android")
@@ -250,6 +244,14 @@ class Executor(
     }
 
     // ------------------------------------------------------------ helpers
+
+    /** Single key presses Android can do through Accessibility: IME actions, text edits, global actions. */
+    private fun pressKey(svc: FreefallAccessibilityService, key: String): String = when (key) {
+        "return", "enter" -> if (svc.imeEnter()) "ax-press" else throw FreefallAccessibilityService.AxFail("bad_command", "no focused text field accepts Return")
+        "backspace", "delete", "del" -> if (svc.deleteLastChar()) "ax-insert" else throw FreefallAccessibilityService.AxFail("bad_command", "no focused editable field to delete from")
+        "space" -> if (svc.typeText(" ")) "ax-insert" else throw FreefallAccessibilityService.AxFail("bad_command", "no focused text field to type into")
+        else -> if (svc.globalAction(key)) "ax-press" else throw FreefallAccessibilityService.AxFail("bad_command", "key \"$key\" is not available on Android")
+    }
 
     private fun point(px: Long, py: Long, m: Mapping): Pair<Float, Float> {
         val g = m.toGlobal(px, py)

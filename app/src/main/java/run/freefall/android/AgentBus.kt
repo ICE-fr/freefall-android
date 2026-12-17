@@ -53,6 +53,8 @@ object AgentBus {
     fun log(line: String) {
         val stamp = synchronized(clock) { clock.format(Date()) }
         val msg = "$stamp  $line"
+        // Also to logcat so `adb logcat -s Freefall` debug is possible.
+        android.util.Log.i("Freefall", line)
         synchronized(logs) {
             logs.addLast(msg)
             while (logs.size > 300) logs.removeFirst()

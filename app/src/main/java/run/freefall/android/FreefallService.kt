@@ -638,6 +638,10 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                 }
             }
             val result = runCommand(next)
+            AgentBus.log(
+                "命令 ${next.line.take(160)} → " +
+                    if (result.ok) "ok ${result.observed?.toString()?.take(120).orEmpty()}" else "FAILED ${result.error.orEmpty()}",
+            )
             c.sendResults(listOf(result))
         }
     }

@@ -164,6 +164,19 @@ class FreefallAccessibilityService : AccessibilityService() {
         return setNodeText(node, existing + text)
     }
 
+    /** Press the IME action (Return / Done / Send) of the focused editable field. */
+    fun imeEnter(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
+        val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: return false
+        if (!isEditableNode(node)) return false
+        return try {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun deleteLastChar(): Boolean {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
         val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: return false
