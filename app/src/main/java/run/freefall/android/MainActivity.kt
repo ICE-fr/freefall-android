@@ -74,6 +74,7 @@ class MainActivity : Activity(), AgentBus.Listener {
     private lateinit var openaiInput: EditText
     private lateinit var deepseekInput: EditText
     private lateinit var extraEnvInput: EditText
+    private lateinit var confirmCheck: CheckBox
     private val permStatus = HashMap<String, TextView>()
     private val logBuffer = StringBuilder()
 
@@ -140,6 +141,7 @@ class MainActivity : Activity(), AgentBus.Listener {
         prefs.openaiKey = openaiInput.text.toString()
         prefs.deepseekKey = deepseekInput.text.toString()
         prefs.extraEnv = extraEnvInput.text.toString()
+        prefs.confirmations = confirmCheck.isChecked
     }
 
     // ------------------------------------------------------------ UI
@@ -283,6 +285,16 @@ class MainActivity : Activity(), AgentBus.Listener {
                 }
             }
             addView(consentCheck)
+
+            confirmCheck = CheckBox(this@MainActivity).apply {
+                text = "执行前需要我确认（关闭后高风险操作自动执行；退出/关闭快捷键仍确认，需重新开始生效）"
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isChecked = prefs.confirmations
+                buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                setOnCheckedChangeListener { _, checked -> prefs.confirmations = checked }
+            }
+            addView(confirmCheck)
 
             speakCheck = CheckBox(this@MainActivity).apply {
                 text = "用系统 TTS 朗读 say 回复"

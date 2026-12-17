@@ -261,7 +261,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                         if (ok) {
                             AgentBus.log("内置 brain 已就绪，连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
                             updateNotification("正在连接 $url")
-                            c.connect(mode, consent, confirmations = attached, ownerToken = ownerToken)
+                            c.connect(mode, consent, confirmations = attached && prefs.confirmations, ownerToken = ownerToken)
                         } else {
                             failAndStop("内置 brain 启动失败：${err ?: "未知错误"}")
                         }
@@ -274,7 +274,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             }
             AgentBus.log("连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
             updateNotification("正在连接 $url")
-            c.connect(mode, consent, confirmations = attached)
+            c.connect(mode, consent, confirmations = attached && prefs.confirmations)
         }
     }
 

@@ -68,6 +68,11 @@ class Prefs(context: Context) {
         get() = sp.getString("extra_env", "") ?: ""
         set(v) = sp.edit().putString("extra_env", v.trim()).apply()
 
+    /** Ask the user before commands the brain flags as high risk (session.create confirmations). */
+    var confirmations: Boolean
+        get() = sp.getBoolean("confirmations", true)
+        set(v) = sp.edit().putBoolean("confirmations", v).apply()
+
     companion object {
         const val DEFAULT_URL = "ws://127.0.0.1:8765/v1/session"
         const val DEFAULT_PROVIDER = "openrouter:anthropic/claude-haiku-5.5"
