@@ -27,6 +27,8 @@ class VoiceRecorder(
     private var record: AudioRecord? = null
     private var worker: Thread? = null
     @Volatile private var running = false
+    @Volatile var chunksSent: Int = 0
+        private set
 
     val active: Boolean get() = running
 
@@ -61,6 +63,7 @@ class VoiceRecorder(
             return false
         }
         record = rec
+        chunksSent = 0
         running = true
         try {
             rec.startRecording()
@@ -86,9 +89,16 @@ class VoiceRecorder(
                 }
                 filled += n
                 if (filled == buf.size) {
+                    chunksSent += 1
                     onChunk(buf.copyOf())
                     filled = 0
                 }
+            }
+            // Send the trailing partial chunk too, so a short hold still reaches the brain.
+            val tail = filled and 1.inv()
+            if (tail > 0) {
+                chunksSent += 1
+                onChunk(buf.copyOf(tail))
             }
         }
         return true

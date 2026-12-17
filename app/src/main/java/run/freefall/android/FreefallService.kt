@@ -372,6 +372,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (!rec.active) return
         rec.stop()
         overlay?.setMicActive(false)
+        if (rec.chunksSent == 0) {
+            // Don't make the brain answer audio_empty for a tap with no recording.
+            AgentBus.log("按住时间太短，没录到声音（请按住约半秒再说）")
+            refreshLabel()
+            return
+        }
         runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
         brainLabel = "Thinking"
         refreshLabel()
