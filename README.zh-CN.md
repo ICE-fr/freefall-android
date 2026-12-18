@@ -140,7 +140,7 @@ Python 部分位于 `app/src/main/python/`：
 - `brightness` 先写亮度值再切手动模式，因为部分 ROM（荣耀/华为）在模式切换时会恢复自己的滑块值。
 - `timer` / `alarm` 的系统界面行为取决于时钟应用；荣耀会静默保存（`EXTRA_SKIP_UI=true`）。
 - Android 上会提示 planner 用 `open "应用"`（例如 `open "短信"`）直接打开应用，不要在主屏上找图标反复点击；如果连续 5 轮操作都没有让屏幕发生变化，任务会以 stuck 停止，而不是重复点到 max_turns。
-- 可选 Root / Shizuku 兜底：有 Root（`su`）或已安装并授权 Shizuku 时，在「权限」Tab 点 **Root / Shizuku（可选）** 的“检测/授权”；输入时会用 shell 执行 `uiautomator dump` 找输入框并 `input tap` + `input text`（仅 ASCII/数字），手势注入失败时也会用 `input tap/swipe` 兜底。屏幕树/原生命令仍然走无障碍服务。Shizuku 集成使用 `dev.rikka.shizuku:api/provider:12.2.0`（因此 `gradle.properties` 开启了 `android.useAndroidX=true`，只为传递依赖 `androidx.annotation`）。
+- 可选 Root / Shizuku 兜底：有 Root（`su`）或已安装并授权 Shizuku 时，在「权限」Tab 点 **Root / Shizuku（可选）** 的“检测/授权”；输入时会用 shell 执行 `uiautomator dump` 找输入框并 `input tap` + `input text`（仅 ASCII/数字），手势注入失败时也会用 `input tap/swipe` 兜底。屏幕树/原生命令仍然走无障碍服务。Shizuku 集成参照 [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall) 的 Android 方案：使用 `dev.rikka.shizuku:api/provider:13.1.5`，通过 `bindUserService` + AIDL 用户服务（shell UID 2000）内反射创建 `UiAutomation`，用 `ACTION_SET_TEXT` / `KeyEvent` 注入文本、`injectInputEvent` 注入触摸手势，RPC 仅暴露固定原语（因此 `gradle.properties` 开启了 `android.useAndroidX=true`，只为传递依赖 `androidx.annotation`）。
 - 输入不再依赖模型给的坐标：`type` 会在所有可交互窗口里找可编辑节点/输入框候选并直接 `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`；找不到可编辑节点时，可用屏幕键盘的按键节点兜底（仅 ASCII/数字）。提示词也要求模型直接用 `type`，不必先猜输入框坐标。
 - 帧映射环形缓冲保留最近 512 帧（最高采集速率约 50 秒），避免模型思考较久、屏幕又在变化时出现 `no_frame_mapping`；代理执行手势期间状态胶囊会临时变为触摸穿透，避免抢走点击或误触关闭连续对话。
 - 连续对话的语音活动检测在本机用固定 RMS 下限（并对稳定背景噪声自适应）实现，没有回声消除：环境很吵时可能触发空句（brain 返回 `audio` “No speech heard”，应用自动继续监听），约 0.8 秒以上的停顿会把一句话拆成两轮。它不是上游的 realtime Live 模式：回复仍然是 `say` 文本（可选 TTS 朗读），不是流式音频。

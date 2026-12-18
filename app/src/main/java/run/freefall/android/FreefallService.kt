@@ -236,6 +236,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         super.onCreate()
         instance = this
         AgentBus.init(this)
+        PrivilegedShell.init(applicationContext)
         prefs = Prefs(this)
         tts = TextToSpeech(this) { status -> main.post { onTtsInit(status) } }
         runCatching { tts?.setOnUtteranceProgressListener(ttsListener) }

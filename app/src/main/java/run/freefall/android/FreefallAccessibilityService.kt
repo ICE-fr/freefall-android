@@ -69,6 +69,7 @@ class FreefallAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         lastPkg = null
+        PrivilegedShell.init(applicationContext)
         listener?.onAccessibilityReadyChanged(true)
     }
 
@@ -309,16 +310,23 @@ class FreefallAccessibilityService : AccessibilityService() {
         }
         if (typeViaImeKeys(text)) return true
         val priv = PrivilegedShell.mode()
+        if (priv == PrivilegedShell.Mode.SHIZUKU) {
+            PrivilegedShell.waitForShizukuService(1200)
+            if (PrivilegedShell.inputText(text)) {
+                AgentBus.log("输入：无障碍无节点，已用 SHIZUKU UserService(UiAutomation) 输入")
+                return true
+            }
+        }
         if (priv != PrivilegedShell.Mode.NONE) {
             // If the IME window is already up, some field has input focus even
             // when neither accessibility nor uiautomator exposes its node.
             val imeUp = try { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (_: Throwable) { false }
-            if (imeUp && PrivilegedShell.inputText(text)) {
+            if (priv != PrivilegedShell.Mode.SHIZUKU && imeUp && PrivilegedShell.inputText(text)) {
                 AgentBus.log("输入：无障碍无节点，输入法已弹出，改用 $priv 的 input text")
                 return true
             }
-            if (PrivilegedShell.typeTextViaUi(text)) {
-                AgentBus.log("输入：无障碍找不到可编辑节点，已用 $priv + uiautomator/input 输入")
+            if (priv == PrivilegedShell.Mode.ROOT && PrivilegedShell.typeTextViaUi(text)) {
+                AgentBus.log("输入：无障碍找不到可编辑节点，已用 ROOT + uiautomator/input 输入")
                 return true
             }
         }

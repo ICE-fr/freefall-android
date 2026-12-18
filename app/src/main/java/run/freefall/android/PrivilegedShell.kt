@@ -18,6 +18,14 @@ object PrivilegedShell {
 
     @Volatile private var rootCheckedAt = 0L
     @Volatile private var rootOk = false
+    @Volatile private var appContext: Context? = null
+
+    /** Call once with an application context; binds the Shizuku user service if authorized. */
+    fun init(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        if (shizukuGranted()) ShizukuUserService.ensureBound(app)
+    }
 
     fun rootAvailable(refresh: Boolean = false): Boolean {
         val now = SystemClock.elapsedRealtime()
@@ -60,28 +68,33 @@ object PrivilegedShell {
 
     fun statusText(context: Context? = null): String = when (mode(true)) {
         Mode.ROOT -> "Root（su）可用"
-        Mode.SHIZUKU -> "Shizuku 已授权"
+        Mode.SHIZUKU -> if (ShizukuUserService.ready) "Shizuku 已授权（UserService 已连接）" else "Shizuku 已授权（UserService 连接中）"
         Mode.NONE -> if (shizukuAlive()) "Shizuku 运行中（未授权）" else "未检测到 Root / Shizuku"
     }
 
     fun exec(cmd: String, timeoutMs: Long = 6000): String? {
-        val m = mode()
-        if (m == Mode.NONE) return null
-        val (ok, out) = when (m) {
-            Mode.ROOT -> execProcess(arrayOf("su", "-c", cmd), timeoutMs)
-            Mode.SHIZUKU -> execProcess(arrayOf("sh", "-c", cmd), timeoutMs, useShizuku = true)
-            Mode.NONE -> false to ""
-        }
+        if (mode() != Mode.ROOT) return null
+        val (ok, out) = execProcess(arrayOf("su", "-c", cmd), timeoutMs)
         if (!ok) {
-            AgentBus.log("特权命令失败（$m）：${cmd.take(60)} → ${out.take(140).replace("\n", " ")}")
+            AgentBus.log("特权命令失败（ROOT）：${cmd.take(60)} → ${out.take(140).replace("\n", " ")}")
             return null
         }
         return out
     }
 
-    private fun execProcess(cmd: Array<String>, timeoutMs: Long, useShizuku: Boolean = false): Pair<Boolean, String> {
+    fun waitForShizukuService(timeoutMs: Long): Boolean {
+        val app = appContext ?: return ShizukuUserService.ready
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        ShizukuUserService.ensureBound(app)
+        while (!ShizukuUserService.ready && SystemClock.elapsedRealtime() < deadline) {
+            try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+        }
+        return ShizukuUserService.ready
+    }
+
+    private fun execProcess(cmd: Array<String>, timeoutMs: Long): Pair<Boolean, String> {
         return try {
-            val p = if (useShizuku) Shizuku.newProcess(cmd, null, null) else ProcessBuilder(*cmd).redirectErrorStream(true).start()
+            val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
             val sb = StringBuilder()
             val reader = Thread {
                 try {
@@ -111,16 +124,30 @@ object PrivilegedShell {
 
     private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
-    fun tap(x: Int, y: Int): Boolean = exec("input tap $x $y") != null
+    fun tap(x: Int, y: Int, durationMs: Int = 45): Boolean = when (mode()) {
+        Mode.ROOT -> exec("input tap $x $y") != null
+        Mode.SHIZUKU -> ShizukuUserService.tap(x, y, durationMs)
+        Mode.NONE -> false
+    }
 
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean =
-        exec("input swipe $x1 $y1 $x2 $y2 ${durationMs.toInt().coerceAtLeast(1)}") != null
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = when (mode()) {
+        Mode.ROOT -> exec("input swipe $x1 $y1 $x2 $y2 ${durationMs.toInt().coerceAtLeast(1)}") != null
+        Mode.SHIZUKU -> ShizukuUserService.swipe(x1, y1, x2, y2, durationMs)
+        Mode.NONE -> false
+    }
 
-    /** `input text` accepts printable ASCII only; spaces are encoded as %s. */
+    /** Root: `input text` (printable ASCII only). Shizuku: UiAutomation text injection (UTF-8). */
     fun inputText(text: String): Boolean {
-        if (text.isEmpty() || text.any { it.code !in 32..126 }) return false
-        val encoded = text.replace(" ", "%s")
-        return exec("input text ${shQuote(encoded)}") != null
+        if (text.isEmpty()) return false
+        return when (mode()) {
+            Mode.SHIZUKU -> ShizukuUserService.inputText(text)
+            Mode.ROOT -> {
+                if (text.any { it.code !in 32..126 }) return false
+                val encoded = text.replace(" ", "%s")
+                exec("input text ${shQuote(encoded)}") != null
+            }
+            Mode.NONE -> false
+        }
     }
 
     data class UiNode(
@@ -168,8 +195,9 @@ object PrivilegedShell {
      * Returns true when input text was injected (and verified if possible).
      */
     fun typeTextViaUi(text: String): Boolean {
-        if (mode() == Mode.NONE) return false
-        if (text.isEmpty() || text.any { it.code !in 32..126 }) return false
+        if (mode() == Mode.SHIZUKU) return ShizukuUserService.inputText(text)
+        if (mode() != Mode.ROOT) return false
+        if (text.isEmpty() || text.any { it.code !in 33..126 }) return false
         val nodes = dumpUi()
         if (nodes == null) {
             AgentBus.log("输入（特权）：uiautomator dump 失败")

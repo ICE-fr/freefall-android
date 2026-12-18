@@ -100,6 +100,7 @@ class MainActivity : Activity(), AgentBus.Listener {
         if (requestCode == REQ_SHIZUKU) {
             val ok = grantResult == PackageManager.PERMISSION_GRANTED
             AgentBus.log(if (ok) "Shizuku 已授权" else "Shizuku 授权被拒绝")
+            if (ok) PrivilegedShell.init(applicationContext)
             runOnUiThread { updatePerms() }
         }
     }
@@ -140,6 +141,7 @@ class MainActivity : Activity(), AgentBus.Listener {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         AgentBus.init(this)
+        PrivilegedShell.init(applicationContext)
         window.statusBarColor = BG
         window.navigationBarColor = BG
         setContentView(buildUi())
@@ -570,8 +572,14 @@ class MainActivity : Activity(), AgentBus.Listener {
                     runOnUiThread {
                         when {
                             mode != PrivilegedShell.Mode.NONE -> {
-                                val idOut = PrivilegedShell.exec("id")?.trim()?.take(120)
-                                AgentBus.log("高级输入：$st · exec(id)=${idOut ?: "失败"}")
+                                if (mode == PrivilegedShell.Mode.SHIZUKU) {
+                                    PrivilegedShell.init(applicationContext)
+                                    val ok = PrivilegedShell.waitForShizukuService(2500)
+                                    AgentBus.log("高级输入：Shizuku · UserService=${if (ok) "已连接" else "未连接"}")
+                                } else {
+                                    val idOut = PrivilegedShell.exec("id")?.trim()?.take(120)
+                                    AgentBus.log("高级输入：Root · exec(id)=${idOut ?: "失败"}")
+                                }
                                 toast(st)
                             }
                             alive -> {
