@@ -3,6 +3,7 @@ package run.freefall.android
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.os.IBinder
 import rikka.shizuku.Shizuku
 
@@ -109,5 +110,10 @@ object ShizukuUserService {
     fun clickText(text: String): Boolean {
         val s = svc() ?: return false
         return try { s.clickText(text) } catch (_: Throwable) { false }
+    }
+
+    fun screenshot(): Bitmap? {
+        val s = svc() ?: return null
+        return try { s.screenshot() } catch (_: Throwable) { null }
     }
 }

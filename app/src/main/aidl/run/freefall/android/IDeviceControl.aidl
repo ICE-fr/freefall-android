@@ -1,5 +1,7 @@
 package run.freefall.android;
 
+import android.graphics.Bitmap;
+
 /** Fixed input primitives executed by the Shizuku shell user service (UID 2000). */
 interface IDeviceControl {
     boolean tap(int x, int y, int durationMs) = 1;
@@ -10,5 +12,6 @@ interface IDeviceControl {
     boolean hasFocusedText() = 5;
     boolean clickAt(int x, int y) = 6;
     boolean clickText(String text) = 7;
+    Bitmap screenshot() = 8;
     void destroy() = 16777114;
 }

@@ -883,6 +883,19 @@ class MainActivity : Activity(), AgentBus.Listener {
         if (mode == Mode.DRIVE && !Settings.canDrawOverlays(this)) {
             AgentBus.log("提示：悬浮窗未授权，将不发送确认请求（风险操作会按拒绝处理），也不显示绘图")
         }
+        if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU &&
+            PrivilegedShell.waitForShizukuService(1500)
+        ) {
+            AgentBus.log("使用 Shizuku UiAutomation 截图，跳过录屏授权")
+            val i = Intent(this, FreefallService::class.java)
+                .setAction(FreefallService.ACTION_START)
+                .putExtra(FreefallService.EXTRA_URL, prefs.brainUrl)
+                .putExtra(FreefallService.EXTRA_MODE, prefs.mode.wire)
+                .putExtra(FreefallService.EXTRA_CONSENT, prefs.driveConsent)
+                .putExtra(FreefallService.EXTRA_SPEAK, prefs.speakReplies)
+            startForegroundService(i)
+            return
+        }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         @Suppress("DEPRECATION")
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)

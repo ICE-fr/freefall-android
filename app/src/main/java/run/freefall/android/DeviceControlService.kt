@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -96,6 +97,15 @@ class DeviceControlService : IDeviceControl.Stub() {
     }
 
     override fun hasFocusedText(): Boolean = withAutomation(false) { a -> findFocusedEditable(a) != null }
+
+    override fun screenshot(): Bitmap? = synchronized(lock) {
+        return try {
+            ensureAutomation().takeScreenshot()
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.i("Freefall", "Shizuku screenshot 失败：${t.message ?: t.javaClass.simpleName}") }
+            null
+        }
+    }
 
     override fun clickAt(x: Int, y: Int): Boolean = withAutomation(false) { a ->
         val roots = appRoots(a)

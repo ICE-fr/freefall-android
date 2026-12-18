@@ -11,6 +11,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.os.Build
 import android.os.PowerManager
@@ -36,9 +37,11 @@ import run.freefall.android.core.Owner
 import run.freefall.android.core.SpeechGate
 import run.freefall.android.core.WireCommand
 import run.freefall.android.core.parseEndpoint
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 /**
  * Foreground service (mediaProjection + microphone) that owns the whole
@@ -107,6 +110,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var pendingWakeListen = false
     @Volatile private var restartWakeAfterTts = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var useShizukuCapture = false
+    @Volatile private var shizukuCaptureRunning = false
+    private var shizukuCaptureThread: Thread? = null
+    private var lastFrameW = 1
+    private var lastFrameH = 1
     private val wakeStartTimeout = Runnable {
         if (pendingWakeListen) {
             pendingWakeListen = false
@@ -317,11 +325,25 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             } else {
                 0
             }
-        startForeground(NOTIF_ID, notif, types)
-
-        if (data == null || resultCode != Activity.RESULT_OK) {
-            failAndStop("没有拿到录屏授权")
+        try {
+            startForeground(NOTIF_ID, notif, types)
+        } catch (t: Throwable) {
+            AgentBus.log("无法在后台启动前台服务：${t.message ?: t.javaClass.simpleName}")
+            stopSelf()
             return
+        }
+
+        val hasCapture = data != null && resultCode == Activity.RESULT_OK
+        useShizukuCapture = false
+        if (!hasCapture) {
+            PrivilegedShell.init(applicationContext)
+            if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU && PrivilegedShell.waitForShizukuService(2000)) {
+                useShizukuCapture = true
+                AgentBus.log("未拿到录屏授权，改用 Shizuku UiAutomation 截图")
+            } else {
+                failAndStop("没有拿到录屏授权")
+                return
+            }
         }
 
         sessionMode = mode
@@ -378,12 +400,16 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         )
         FreefallAccessibilityService.listener = this
 
-        val cap = ScreenCapture(this, { c.now() }, this)
-        capture = cap
-        val captureOk = cap.start(resultCode, data, w, h)
-        if (!captureOk) {
-            if (!shuttingDown) failAndStop("无法开始录屏")
-            return
+        if (!useShizukuCapture) {
+            val cap = ScreenCapture(this, { c.now() }, this)
+            capture = cap
+            val captureOk = cap.start(resultCode, data!!, w, h)
+            if (!captureOk) {
+                if (!shuttingDown) failAndStop("无法开始录屏")
+                return
+            }
+        } else {
+            capture = null
         }
 
         running = true
@@ -462,6 +488,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             val wasActive = running || client != null || capture != null || overlay != null
             running = false
             stopped = true
+            shizukuCaptureRunning = false
+            shizukuCaptureThread = null
+            useShizukuCapture = false
             continuous = false
             continuousBusy = false
             talkActive = false
@@ -511,6 +540,48 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private fun failAndStop(message: String) {
         shutdown(message)
         stopSelf()
+    }
+
+    private fun startShizukuCapture() {
+        if (!useShizukuCapture || shizukuCaptureRunning || !running) return
+        shizukuCaptureRunning = true
+        shizukuCaptureThread = Thread({
+            while (shizukuCaptureRunning && running && !shuttingDown) {
+                val c = client
+                if (c != null && c.session != null && !c.closed) {
+                    val bmp = ShizukuUserService.screenshot()
+                    if (bmp != null) {
+                        try {
+                            val longEdge = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
+                            val scale = minOf(1.0, 1280.0 / longEdge)
+                            var outW = (bmp.width * scale).roundToInt().coerceAtLeast(2)
+                            var outH = (bmp.height * scale).roundToInt().coerceAtLeast(2)
+                            if (outW % 2 == 1) outW -= 1
+                            if (outH % 2 == 1) outH -= 1
+                            val scaled = if (outW == bmp.width && outH == bmp.height) bmp
+                                else Bitmap.createScaledBitmap(bmp, outW, outH, true)
+                            val out = ByteArrayOutputStream()
+                            if (scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)) {
+                                onFrame(
+                                    out.toByteArray(), outW, outH, c.now(),
+                                    outW.toDouble() / screenW.coerceAtLeast(1),
+                                )
+                            }
+                            if (scaled !== bmp) scaled.recycle()
+                        } catch (_: Throwable) {
+                        } finally {
+                            runCatching { bmp.recycle() }
+                        }
+                    }
+                }
+                try { Thread.sleep(450) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            }
+        }, "freehand-shizuku-capture").apply { isDaemon = true; start() }
+    }
+
+    private fun stopShizukuCapture() {
+        shizukuCaptureRunning = false
+        shizukuCaptureThread = null
     }
 
     // ------------------------------------------------------------ activity / overlay API
@@ -999,6 +1070,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         AgentBus.log("会话已建立 session=$session（$info）")
         updateNotification("已连接 · $brain")
         sendStateNow()
+        if (useShizukuCapture) startShizukuCapture()
         if (prefs.wakeWord && !wakeEnabled && !continuous) {
             main.postDelayed({ if (running && !wakeEnabled && !continuous) startWakeWord() }, 800)
         }
@@ -1238,8 +1310,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private fun answerAxQuery(queryId: String, app: String?) {
         val c = client ?: return
         val svc = FreefallAccessibilityService.instance
-        val fw = capture?.captureW ?: 0
-        val fh = capture?.captureH ?: 0
+        val fw = capture?.captureW ?: if (useShizukuCapture) lastFrameW else 0
+        val fh = capture?.captureH ?: if (useShizukuCapture) lastFrameH else 0
         val elements = if (svc != null && fw > 0 && fh > 0) {
             try {
                 svc.collectElements(screenW, screenH, fw, fh)
@@ -1258,6 +1330,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (!running || shuttingDown) return
         val c = client ?: return
         if (c.session == null || c.closed) return
+        lastFrameW = width
+        lastFrameH = height
         val seq = synchronized(frames) {
             frameSeq += 1
             frames.put(frameSeq, Mapping(doubleArrayOf(0.0, 0.0, screenW.toDouble(), screenH.toDouble()), width, height))

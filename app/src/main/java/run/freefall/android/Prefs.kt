@@ -75,7 +75,7 @@ class Prefs(context: Context) {
 
     /** Remember the wake-word toggle so it resumes when the agent is started again. */
     var wakeWord: Boolean
-        get() = sp.getBoolean("wake_word", false)
+        get() = sp.getBoolean("wake_word", true)
         set(v) = sp.edit().putBoolean("wake_word", v).apply()
 
     companion object {
