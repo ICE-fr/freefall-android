@@ -73,6 +73,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("confirmations", true)
         set(v) = sp.edit().putBoolean("confirmations", v).apply()
 
+    /** Remember the wake-word toggle so it resumes when the agent is started again. */
+    var wakeWord: Boolean
+        get() = sp.getBoolean("wake_word", false)
+        set(v) = sp.edit().putBoolean("wake_word", v).apply()
+
     companion object {
         const val DEFAULT_URL = "ws://127.0.0.1:8765/v1/session"
         const val DEFAULT_PROVIDER = "openrouter:anthropic/claude-haiku-5.5"

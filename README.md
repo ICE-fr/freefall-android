@@ -263,6 +263,16 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- Background keep-alive (GKD-style): the agent runs as a sticky foreground
+  notification, survives swiping the task away (`stopWithTask=false` +
+  `onTaskRemoved`), and holds a `PARTIAL_WAKE_LOCK` while continuous voice or
+  wake word is armed so screen-off listening works. The 权限 tab has **后台保活
+  （忽略电池优化）** (ignore battery optimizations) and **自启动 / 后台活动**
+  (opens Honor/Huawei app-launch manager) rows; the wake-word toggle is
+  remembered and resumes on the next agent start. On Honor/Huawei set Freehand
+  to manual management with auto-start/background activity allowed.
+  MediaProjection consent still cannot be restored after a reboot or process
+  kill without reopening the app once (unlike GKD, which needs no capture token).
 - Optional Root / Shizuku fallback: on a rooted phone (`su`) or with Shizuku
   installed and permission granted (tap **检测/授权** on the **Root / Shizuku**
   row in the 权限 tab), text input falls back to `uiautomator dump` + `input

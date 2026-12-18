@@ -1,6 +1,7 @@
 package run.freefall.android
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.PowerManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -104,6 +106,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var continuousOneShot = false
     @Volatile private var pendingWakeListen = false
     @Volatile private var restartWakeAfterTts = false
+    private var wakeLock: PowerManager.WakeLock? = null
     private val wakeStartTimeout = Runnable {
         if (pendingWakeListen) {
             pendingWakeListen = false
@@ -469,6 +472,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             restartWakeAfterTts = false
             runCatching { wakeEngine?.stop() }
             wakeEngine = null
+            runCatching { wakeLock?.release() }
+            wakeLock = null
             main.removeCallbacks(wakeStartTimeout)
             runCatching { tts?.stop() }
             main.removeCallbacks(continuousWatchdog)
@@ -520,6 +525,29 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
         stopped = false
         c.sendTextRequest(t)
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun updateWakeLock() {
+        val need = running && !stopped && (wakeEnabled || continuous)
+        if (need) {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (wakeLock?.isHeld != true) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Freehand:listen").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else {
+            runCatching { wakeLock?.release() }
+            wakeLock = null
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the task away must not stop the foreground agent/wake word.
+        if (running) AgentBus.log("应用已从最近任务移除，后台继续运行")
+        super.onTaskRemoved(rootIntent)
     }
 
     fun startTalk() {
@@ -595,6 +623,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         audioSeq.set(0)
         continuousOneShot = oneShot
         continuous = true
+        updateWakeLock()
         if (!rec.start()) {
             continuous = false
             continuousOneShot = false
@@ -625,6 +654,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         pendingWakeListen = false
         restartWakeAfterTts = false
         wakeEnabled = true
+        prefs.wakeWord = true
+        updateWakeLock()
         refreshLabel()
         AgentBus.log("语音唤醒已开启（唤醒词：小爱同学），正在准备离线中文模型…")
         armWakeEngine()
@@ -639,6 +670,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         main.removeCallbacks(wakeStartTimeout)
         wakeEngine?.stop()
         wakeEngine = null
+        prefs.wakeWord = false
+        updateWakeLock()
         if (!continuous) overlay?.setMicActive(false)
         refreshLabel()
         AgentBus.log("语音唤醒已关闭")
@@ -669,6 +702,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         )
         wakeEngine = eng
         eng.start()
+        updateWakeLock()
         refreshLabel()
     }
 
@@ -705,6 +739,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         val rec = recorder
         if (rec?.active == true) rec.stop()
         overlay?.setMicActive(false)
+        updateWakeLock()
         brainLabel = "Idle"
         brainDetail = null
         refreshLabel()
@@ -769,6 +804,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             val rec = recorder
             if (rec?.active == true) rec.stop()
             overlay?.setMicActive(false)
+            updateWakeLock()
             brainLabel = "Idle"
             brainDetail = null
             refreshLabel()
@@ -806,10 +842,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             continuousOneShot = false
             pendingWakeListen = false
             restartWakeAfterTts = false
+            prefs.wakeWord = false
             main.removeCallbacks(wakeStartTimeout)
             wakeEngine?.stop()
             wakeEngine = null
         }
+        updateWakeLock()
         dropPending("escape", "bad_command: interrupted by the user")
         brainLabel = "Paused"
         brainDetail = "已停止（音量下键 ×2）"
@@ -961,6 +999,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         AgentBus.log("会话已建立 session=$session（$info）")
         updateNotification("已连接 · $brain")
         sendStateNow()
+        if (prefs.wakeWord && !wakeEnabled && !continuous) {
+            main.postDelayed({ if (running && !wakeEnabled && !continuous) startWakeWord() }, 800)
+        }
     }
 
     override fun onLabel(label: String, detail: String?) {

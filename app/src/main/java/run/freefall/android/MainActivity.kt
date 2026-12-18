@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -579,6 +580,35 @@ class MainActivity : Activity(), AgentBus.Listener {
                 }
             })
             addView(permRow(
+                "battery",
+                "后台保活（忽略电池优化）",
+                "允许应用后台持续运行；荣耀/华为还需在「应用启动管理」中设为手动管理并允许自启动、关联启动、后台活动",
+                "去设置",
+            ) {
+                val pm = getSystemService(PowerManager::class.java)
+                if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+                    toast("已忽略电池优化")
+                    AgentBus.log("后台保活：已忽略电池优化")
+                    updatePerms()
+                } else {
+                    val direct = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName"),
+                    )
+                    try {
+                        startActivity(direct)
+                    } catch (_: Throwable) {
+                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }
+                }
+            })
+            addView(permRow(
+                "autostart",
+                "自启动 / 后台活动",
+                "打开系统应用启动管理（或应用信息），允许 Freehand 自启动、关联启动和后台活动",
+                "去设置",
+            ) { openStartupSettings() })
+            addView(permRow(
                 "priv",
                 "Root / Shizuku（可选）",
                 "有 Root 或运行 Shizuku 并授权时，用 shell 的 uiautomator / input 作为输入与手势兜底",
@@ -748,6 +778,25 @@ class MainActivity : Activity(), AgentBus.Listener {
         }
     }
 
+    private fun openStartupSettings() {
+        val pm = packageManager
+        val candidates = listOf(
+            Intent().setComponent(ComponentName(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            )),
+            Intent().setComponent(ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            )),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+        )
+        val intent = candidates.firstOrNull { runCatching { it.resolveActivity(pm) != null }.getOrDefault(false) }
+            ?: candidates.last()
+        runCatching { startActivity(intent) }
+        AgentBus.log("后台保活：已打开自启动/应用管理设置")
+    }
+
     private fun updatePerms() {
         setPerm("mic", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         setPerm("overlay", Settings.canDrawOverlays(this))
@@ -757,6 +806,12 @@ class MainActivity : Activity(), AgentBus.Listener {
         val notifOk = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         setPerm("notif", notifOk, optionalMissing = true)
+        val power = getSystemService(PowerManager::class.java)
+        setPerm("battery", power?.isIgnoringBatteryOptimizations(packageName) == true, optionalMissing = true)
+        permStatus["autostart"]?.let { s ->
+            s.text = "按系统设置（荣耀/华为建议手动允许）"
+            s.setTextColor(MUTED)
+        }
         Thread {
             val priv = PrivilegedShell.mode()
             val alive = priv == PrivilegedShell.Mode.NONE && PrivilegedShell.shizukuAlive()
