@@ -1,5 +1,7 @@
 # Freehand
 
+English · [中文](README.zh-CN.md)
+
 Android app (Freehand) for [Freefall](https://github.com/walidboulanouar/freefall) — the
 voice + screen agent that is macOS-only upstream. The APK bundles **both**:
 

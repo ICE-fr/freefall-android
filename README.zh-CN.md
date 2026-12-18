@@ -1,0 +1,155 @@
+# Freehand
+
+[English](README.md) · 中文
+
+Freehand 是 [Freefall](https://github.com/walidboulanouar/freefall) 的 Android 版应用。Freefall 是仅支持 macOS 的语音 + 屏幕代理（Mac 版仍叫 Freefall）。这个 APK 同时打包了**两端**：
+
+- **客户端**：屏幕与按住说话（PTT）流式传输、通过 AccessibilityService 执行 `computer.commands`，以及配套悬浮层（状态胶囊、`say` 气泡、确认条、绘图）；
+- **服务端（brain）**：上游原版 Python `freefall serve` 包（v0.3.0，MIT）加上少量 Android 补丁，由 Chaquopy（Python 3.13）在应用内运行，监听 `127.0.0.1:8765`。不需要电脑。
+
+```
+┌─────────────────────────────── one APK ───────────────────────────────┐
+│ FreefallService (Kotlin)              EmbeddedBrain (Python 3.13)      │
+│ MediaProjection → JPEG ──┐            freefall.server (upstream)       │
+│ 24 kHz PCM16 mic (PTT) ──┼─ WebSocket ─▶ planner / decider / gate      │
+│ AccessibilityService ◀───┘ ws://127.0.0.1:8765/v1/session             │
+│ Overlay (chip/draw/confirm) ◀───── say / label / confirm / commands    │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+## 构建
+
+环境要求：JDK 17+、Android SDK 34 + NDK（`local.properties` 指向 `/usr/local/share/android-commandlinetools`）、构建机上有 Python 3.13（`/usr/local/bin/python3.13`），首次构建需要联网（Chaquopy 会下载 Python 3.13 运行时和 pip 包）。
+
+```bash
+cd freefall-android
+JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
+  ./gradlew testDebugUnitTest assembleDebug
+```
+
+APK 输出：`app/build/outputs/apk/debug/app-debug.apk`（包名 `run.freefall.android`，minSdk 29，targetSdk 34，ABI 为 arm64-v8a + x86_64，约 45 MB）。
+
+Python 部分位于 `app/src/main/python/`：
+
+- `freefall/` —— 上游 `freefall` 包源码（含 LICENSE），只做了一处小的 Android 补丁：接受 `platform: "android"`，planner 提示词按 Android 调整，并在语法和提示词里加入 Android 原生命令：
+  - `alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]`
+  - `timer SECONDS ["label"]`
+  - `sms NUMBER "text"` · `call NUMBER`（打开拨号盘）
+  - `url URL` · `navigate "place"` · `share "text"`
+  - `volume 0-100|up|down|mute` · `brightness 0-100|up|down` ·
+    `flashlight on|off`
+- `freefall_android.py` —— Kotlin ↔ Python 桥接脚本，负责启动/停止
+  `freefall.server.serve` 并转发日志。
+
+客户端用 Android 标准 Intent / 系统 API 直接执行原生命令，而不是去点击应用界面，因此 planner 不需要驱动时钟应用、拨号键盘或分享对话框：
+
+| 命令 | Android API | 说明 / 权限 |
+| --- | --- | --- |
+| `alarm` / `timer` | `AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` | `SET_ALARM`（普通权限）；`EXTRA_SKIP_UI=true`；`tomorrow` 在今天该时间已过时表示“下一个 HH:MM”的一次性闹钟，否则是明天对应星期几的每周闹钟（Android 闹钟 Intent 没有未来日期的一次性 extra） |
+| `sms` | `SmsManager.sendTextMessage`（长短信分片） | 运行时权限 `SEND_SMS`（在「权限」Tab 授权） |
+| `call` | `Intent.ACTION_DIAL`（`tel:`） | 只填好拨号盘，由用户点拨出 |
+| `url` | `Intent.ACTION_VIEW` | 打开浏览器 |
+| `navigate` | `Intent.ACTION_VIEW`（`geo:0,0?q=`） | 打开地图应用 |
+| `share` | `Intent.ACTION_SEND` + chooser | 打开系统分享面板 |
+| `volume` | `AudioManager`（媒体音量） | 百分比或 up/down/mute |
+| `brightness` | `Settings.System.SCREEN_BRIGHTNESS`（手动模式） | 特殊权限 `WRITE_SETTINGS`（在「权限」Tab 授权） |
+| `flashlight` | `CameraManager.setTorchMode` | 无需权限 |
+
+只打包了 `freefall serve` 运行时需要的依赖：`websockets==15.0.1`、`httpx==0.29.0`（以及 `anyio`、`httpcore`、`h11`、`idna`、`certifi`）、`pillow==11.0.0`（Chaquopy 的 Python 3.13 索引中可用的 Pillow Android wheel）。`mcp`/`pydantic`（MCP server 命令）、`cryptography`（更新器）、`onnxruntime`（本地 Parakeet/Whisper 语音识别）没有打包。
+
+## 使用
+
+应用分为四个底部 Tab：
+
+- **运行** —— 实时状态、开始/停止、按住说话按钮、文字输入框；
+- **设置** —— Brain 地址、内置 brain 开关、planner/decider/stt 与 API Key；
+- **权限** —— 安全模式、Drive 同意开关、确认开关、TTS，以及权限清单（麦克风、悬浮窗、无障碍、短信、修改系统设置、通知）；
+- **日志** —— 实时客户端/brain 日志。
+
+1. 安装 APK，在 **权限** Tab 授权：麦克风、悬浮窗、Freehand 无障碍服务、通知（可选），如果要用 `sms` / `brightness` 命令再授权短信 / 修改系统设置。
+
+2. 在 **设置** Tab 保持勾选 **在手机内运行 brain**（默认），并填写：
+
+   - Planner `provider`（默认 `openrouter:anthropic/claude-haiku-5.5`）
+   - decider（默认 `openai:gpt-6-luna`）
+   - `stt`（默认 `openai:gpt-4o-mini-transcribe`；填 `off` 关闭按住说话转写）
+   - `OPENROUTER_API_KEY`、`OPENAI_API_KEY`、`DEEPSEEK_API_KEY`，以及其它任意 `KEY=VALUE` 行（例如 `ANTHROPIC_API_KEY=…`）
+
+   DeepSeek 示例：`provider` = `deepseek:deepseek-flash`（支持视觉；`deepseek-v4-pro` 是纯文本模型，不能看屏幕），`decider` = `local`（离线启发式，不需要 Key）或 `structured:deepseek:deepseek-flash`，`stt` = `deepseek:asr`，并填写 `DEEPSEEK_API_KEY`。
+
+   Brain 地址保持 `ws://127.0.0.1:8765/v1/session`。回到 **运行** Tab，点击 **开始** 并同意录屏弹窗；服务会启动内置 brain，等待 `127.0.0.1:8765` 就绪后连接。Brain 的提示和错误会以 `[brain]` 前缀出现在应用日志里。
+
+3. 可选远程 brain：取消勾选 **在手机内运行 brain**，把地址改为
+   `ws://<电脑IP>:8765/v1/session`（或用 `adb reverse tcp:8765
+   tcp:8765` 配合 `ws://127.0.0.1:8765/v1/session`），然后在电脑上照旧运行 brain：
+
+   ```bash
+   cd freefall-src
+   freefall serve --host 0.0.0.0 --port 8765 \
+     --provider openrouter:anthropic/claude-haiku-5.5 \
+     --decider openai:gpt-6-luna \
+     --stt openai:gpt-4o-mini-transcribe
+   ```
+
+4. 按住 **按住说话**（应用内或悬浮胶囊上）说话，松开发送；也可以直接打字输入。一秒内连按两次音量下键是急停开关（相当于 Android 版的连按两次 Esc）：它会丢弃待执行命令，并发送 scope 为 `escape` 的 `computer.input.nack`。
+
+## 安全模式
+
+| 模式 | Android 上的行为 |
+| --- | --- |
+| `dry-run` | 只规划；ack 带 `observed.via = "dry-run"` 和 `planned` 列表，不执行任何操作。 |
+| `background` | 只通过 AccessibilityService：按节点点击、`ACTION_SET_TEXT`、按可滚动节点翻页、全局操作、`open`。指针输入会以 `background_focus` 被拒绝。 |
+| `drive` | Accessibility 手势（点击、长按代替右键/中键、滑动代替拖动/滚动）加上同样的 AX 操作。需要勾选同意（`drive_consent`）。 |
+| `guide` | 绝不操作；操作类命令会以 `bad_command: guide mode never acts` 被拒绝。 |
+
+确认请求（`confirm.request`）会以带倒计时的悬浮条显示；超时或没有悬浮窗权限都视为拒绝。`say` 显示为气泡，并可选地用系统 TTS 朗读。
+
+## 协议映射
+
+- `session.create`：使用内置 brain 时 `platform: "android"`（打过补丁的 brain 接受它并追加 Android 提示词；远程上游 brain 不接受 `android`，因此连远程时发送 `"linux"`），`capabilities: ["ax.query"]`，有悬浮窗权限时再加 `["draw", "draw.visible"]`，只有悬浮层就绪时才带 `confirmations`。
+- 屏幕：MediaProjection → RGBA → JPEG（长边 1280，质量 70），用 24×24 采样哈希做变化门控，另有 1 秒心跳；二进制媒体类型 1，带 13 字节 `>BdI` 头，随后是 `media.frame.meta`。
+- 语音：24 kHz 单声道 PCM16，40 ms 分片，二进制媒体类型 2；松开发送 `input.audio.end` 和最后的指针位置。
+- `computer.commands`：由 `core/Commands.kt` 解析（移植自 `clients/core/src/lines.rs`）；结果通过 `computer.command.results` 发送，`observed.via` 使用协议列表（`dry-run`、`ax-press`、`ax-insert`、`ax-value`、`hid-events`、`pid-events`、`noop`、`overlay`）。
+- `ax.query` → `ax.result`，返回前台应用的无障碍树（密码框及其子节点永远不会列出）。
+- 绘图行（`box`、`circle`、`arrow`、`label`、`card`、`pen`、`answer` 等）按规划时那一帧的坐标画在悬浮层上；支持 `clear` / `erase`。元素绘图（`#N`）会被拒绝，因为本客户端没有声明 `ax.elements`。
+
+## 验证状态
+
+- `./gradlew testDebugUnitTest`：16 个 JVM 测试全部通过 —— 命令语法（包含所有 Android 原生命令）、绘图语法、坐标映射/安全判定、内置 brain URL 解析，以及 `BrainClient` 对测试内 RFC 6455 WebSocket 服务器的完整协议往返（session.create/created、命令、画面帧、音频、结果、确认、nack、client.state、ax.result）。
+- `./gradlew assembleDebug`（Chaquopy 17.2.0，Python 3.13）：成功构建上面的 APK；已确认 APK 的 `app.imy` 中包含 `freefall_android.pyc` 和 `freefall` 包、两个 ABI 的 Pillow 原生库，以及 requirements 包中的 websockets/httpx。
+- 构建机上的内置 brain 冒烟测试（同一个 `freefall_android.py` 桥接 + 同样的精简依赖，Python 3.13）：`start()` → brain 监听 `127.0.0.1` → WebSocket `session.create`（dry-run，platform linux）→ `session.created` → `stop()` → 在同一端口重启。通过。
+- 真机测试（荣耀 BSN-AN00，Android，arm64）：安装 APK 并通过 WebSocket 驱动真实的内置 brain（DeepSeek）。端到端验证通过（自然语言 → planner 行 → 客户端执行 → `done`）：
+  `alarm 08:30 "Alarm" tomorrow`（荣耀时钟显示 `08:30 / Alarm | 只响一次`）、`timer 600 "tea"`（荣耀时钟显示 `00:10:00 / tea` 计时器）、`volume 30`、`volume up`、`flashlight on` / `flashlight off`、`brightness 60`（系统设置 153/255，手动模式）、`call 10086`（打开拨号盘）、`url https://example.com`、`navigate "Beijing West Railway Station"`、`share "hello world"`。在应用内「权限」Tab 授予了短信权限；授权前执行 `sms 10086 "hello"` 会明确失败并返回 `sms_failed: SEND_SMS permission is not granted…`；测试过程中没有真正发送短信。
+- 未签名的 debug APK —— 日常使用请用自己的 keystore 签名。
+
+## 已知限制
+
+- API Key 明文保存在应用私有的 SharedPreferences 中（未加密）。
+- 按住说话的语音转写需要托管 STT Key（`openai:…`、`deepseek:asr` 等）；本地模型（`parakeet`、`whisper-local`）需要 `onnxruntime`，未打包。
+- 应用内不提供 `freefall mcp` 命令和自动更新器。
+- 内置 brain 是上游 v0.3.0 加上前面描述的 Android 补丁；如果从 `freefall-src/src/freefall` 重新拷贝源码到 `app/src/main/python/freefall`，需要重新应用补丁。
+- 原生命令只在内置 brain 下可用；使用远程（电脑端）brain 时应用发送 `platform: "linux"`，没有 Android 命令。
+- `sms` 把文本交给 `SmsManager`，没有送达回执；返回 `ok` 只代表已提交给短信栈，不代表已送达。短信内容上限 1000 字符，号码会校验格式（`[0-9+*#()\- ]`，至少两位数字）。
+- `brightness` 先写亮度值再切手动模式，因为部分 ROM（荣耀/华为）在模式切换时会恢复自己的滑块值。
+- `timer` / `alarm` 的系统界面行为取决于时钟应用；荣耀会静默保存（`EXTRA_SKIP_UI=true`）。
+
+## 目录结构
+
+```
+app/src/main/java/run/freefall/android/
+  core/BrainClient.kt      WebSocket 协议客户端（OkHttp）
+  core/Commands.kt         命令语法（移植自 lines.rs）
+  core/Draw.kt             绘图行语法
+  core/Mapping.kt          画面像素 ↔ 屏幕像素
+  core/Media.kt            二进制媒体头
+  core/Safety.kt           模式门控 + 急停开关
+  core/Endpoint.kt         brain WebSocket URL → host/port（内置 brain 检查）
+  Executor.kt              按模式执行命令
+  EmbeddedBrain.kt         启动/停止打包的 Python brain（Chaquopy）
+  FreefallService.kt       前台服务：会话、命令队列、录屏、PTT
+  FreefallAccessibilityService.kt  无障碍树、手势、全局操作、open
+  OverlayController.kt     胶囊 / 气泡 / 确认条 / 绘图层
+  ScreenCapture.kt         MediaProjection → JPEG 帧
+  VoiceRecorder.kt         24 kHz PCM16 按住说话
+  MainActivity.kt          四个 Tab：运行、设置、权限、日志
+```
