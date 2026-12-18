@@ -39,6 +39,8 @@ import run.freefall.android.core.Mode
  */
 class MainActivity : Activity(), AgentBus.Listener {
     companion object {
+        @Volatile var foreground = false
+            private set
         private const val REQ_CAPTURE = 1001
         private const val REQ_MIC = 1002
         private const val REQ_NOTIF = 1003
@@ -77,6 +79,7 @@ class MainActivity : Activity(), AgentBus.Listener {
     private lateinit var logText: TextView
     private lateinit var startBtn: TextView
     private lateinit var stopBtn: TextView
+    private lateinit var setupHint: TextView
     private lateinit var pttBtn: TextView
     private lateinit var continuousBtn: TextView
     private lateinit var wakeBtn: TextView
@@ -157,12 +160,14 @@ class MainActivity : Activity(), AgentBus.Listener {
 
     override fun onResume() {
         super.onResume()
+        foreground = true
         AgentBus.addListener(this)
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuListener) }
         updatePerms()
     }
 
     override fun onPause() {
+        foreground = false
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuListener) }
         AgentBus.removeListener(this)
         prefs.brainUrl = urlInput.text.toString()
@@ -280,6 +285,17 @@ class MainActivity : Activity(), AgentBus.Listener {
 
     private fun screenRun(): View = screen {
         addView(card {
+            setupHint = textView("检查权限…", 12f, MUTED).apply { setLineSpacing(0f, 1.2f) }
+            addView(setupHint)
+            val permsBtn = action("打开权限页", ACCENT_SOFT, Color.WHITE, ACCENT).apply {
+                setOnClickListener { showTab(2) }
+            }
+            addView(permsBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = d(8) })
+        })
+
+        addView(card {
             addView(textView("状态", 12f, MUTED, bold = true))
             statusText = textView("未运行", 20f, MUTED, bold = true).apply { setPadding(0, d(4), 0, d(2)) }
             addView(statusText)
@@ -288,13 +304,25 @@ class MainActivity : Activity(), AgentBus.Listener {
         })
 
         addView(linearRow {
-            startBtn = action("开始（授权录屏）", ACCENT, Color.WHITE).apply {
-                setOnClickListener { startFlow() }
-            }
-            stopBtn = action("停止", Color.parseColor("#222838"), TEXT, BORDER).apply {
+            startBtn = action("开始", ACCENT, Color.WHITE).apply {
                 setOnClickListener {
-                    stopService(Intent(this@MainActivity, FreefallService::class.java))
-                    AgentBus.log("正在停止…")
+                    val st = AgentBus.state
+                    val svc = FreefallService.instance
+                    when {
+                        !st.running -> startFlow()
+                        st.paused -> svc?.resumeAgent()
+                        else -> svc?.pauseAgent()
+                    }
+                }
+            }
+            stopBtn = action("停止服务", Color.parseColor("#222838"), TEXT, BORDER).apply {
+                setOnClickListener {
+                    if (AgentBus.state.running) {
+                        startService(Intent(this@MainActivity, FreefallService::class.java).setAction(FreefallService.ACTION_STOP))
+                        AgentBus.log("正在停止…")
+                    } else {
+                        stopService(Intent(this@MainActivity, FreefallService::class.java))
+                    }
                 }
             }
             addView(startBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -622,6 +650,36 @@ class MainActivity : Activity(), AgentBus.Listener {
                 "去设置",
             ) { openStartupSettings() })
             addView(permRow(
+                "tile",
+                "快捷设置磁贴",
+                "在通知栏快捷开关里一键 暂停/继续 语音唤醒或连续对话，无需打开应用",
+                "添加",
+            ) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val sbm = getSystemService(android.app.StatusBarManager::class.java)
+                    val ok = runCatching {
+                        sbm?.requestAddTileService(
+                            ComponentName(this@MainActivity, FreehandTileService::class.java),
+                            "Freehand 语音",
+                            android.graphics.drawable.Icon.createWithResource(this@MainActivity, R.drawable.ic_stat),
+                            mainExecutor,
+                        ) {}
+                        true
+                    }.getOrDefault(false)
+                    if (!ok) runCatching { startActivity(Intent("android.settings.QUICK_SETTINGS_TILES")) }
+                    toast("请在快捷设置中确认添加「Freehand 语音」")
+                } else {
+                    runCatching { startActivity(Intent("android.settings.QUICK_SETTINGS_TILES")) }
+                    toast("请手动添加「Freehand 语音」磁贴")
+                }
+            })
+            addView(permRow(
+                "blocked",
+                "敏感应用黑名单",
+                "选中的应用禁止读屏/截图和操作：前台命中时暂停发送屏幕并拒绝命令（银行、密码类 App 建议加入）",
+                "设置",
+            ) { showBlockedAppsDialog() })
+            addView(permRow(
                 "priv",
                 "Root / Shizuku（可选）",
                 "有 Root 或运行 Shizuku 并授权时，用 shell 的 uiautomator / input 作为输入与手势兜底",
@@ -791,6 +849,56 @@ class MainActivity : Activity(), AgentBus.Listener {
         }
     }
 
+    private fun updateSetupCard() {
+        if (!::setupHint.isInitialized) return
+        val missing = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing += "麦克风"
+        if (!(FreefallAccessibilityService.isReady() || accessibilityEnabled())) missing += "无障碍"
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) missing += "通知"
+        val power = getSystemService(PowerManager::class.java)
+        if (power?.isIgnoringBatteryOptimizations(packageName) != true) missing += "忽略电池优化"
+        if (PrivilegedShell.mode() == PrivilegedShell.Mode.NONE) missing += "Shizuku/Root（可选）"
+        if (missing.isEmpty()) {
+            setupHint.text = "✓ 基础权限、无障碍、后台保活与高级输入已就绪"
+            setupHint.setTextColor(OK_GREEN)
+        } else {
+            setupHint.text = "待完成/可选 ${missing.size} 项：${missing.joinToString("、")}"
+            setupHint.setTextColor(WARN)
+        }
+    }
+
+    private fun showBlockedAppsDialog() {
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcher, 0)
+            .mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == packageName) return@mapNotNull null
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+                label to pkg
+            }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+        if (apps.isEmpty()) {
+            toast("没有可选择的已安装应用")
+            return
+        }
+        val labels = apps.map { it.first }.toTypedArray()
+        val checked = BooleanArray(apps.size) { apps[it].second in prefs.blockedApps }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("敏感应用黑名单")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("保存") { _, _ ->
+                prefs.blockedApps = apps.mapIndexedNotNull { i, p -> if (checked[i]) p.second else null }.toSet()
+                AgentBus.log("隐私黑名单：已选 ${prefs.blockedApps.size} 个应用")
+                updatePerms()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun openStartupSettings() {
         val pm = packageManager
         val candidates = listOf(
@@ -825,6 +933,16 @@ class MainActivity : Activity(), AgentBus.Listener {
             s.text = "按系统设置（荣耀/华为建议手动允许）"
             s.setTextColor(MUTED)
         }
+        permStatus["blocked"]?.let { s ->
+            val n = prefs.blockedApps.size
+            s.text = if (n == 0) "未设置" else "已屏蔽 $n 个应用"
+            s.setTextColor(if (n == 0) MUTED else OK_GREEN)
+        }
+        permStatus["tile"]?.let { s ->
+            s.text = "可在通知栏快捷开关中添加"
+            s.setTextColor(MUTED)
+        }
+        updateSetupCard()
         Thread {
             val priv = PrivilegedShell.mode()
             val alive = priv == PrivilegedShell.Mode.NONE && PrivilegedShell.shizukuAlive()
@@ -976,8 +1094,19 @@ class MainActivity : Activity(), AgentBus.Listener {
             state.error?.takeIf { it.isNotBlank() }?.let { add("⚠ $it") }
         }.joinToString("\n").ifEmpty { "服务未启动" }
         infoText.text = info
-        startBtn.alpha = if (state.running) 0.45f else 1f
+        startBtn.text = when {
+            !state.running -> "开始"
+            state.paused -> "继续"
+            else -> "暂停"
+        }
+        startBtn.background = rounded(
+            if (state.running && !state.paused) Color.parseColor("#2A3245") else ACCENT,
+            12f,
+            if (state.running && !state.paused) BORDER else null,
+        )
+        startBtn.alpha = 1f
         stopBtn.alpha = if (state.running) 1f else 0.45f
+        stopBtn.isEnabled = state.running
         pttBtn.alpha = if (state.running) 1f else 0.55f
         continuousBtn.alpha = if (state.running) 1f else 0.55f
         continuousBtn.isEnabled = state.running

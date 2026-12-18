@@ -83,6 +83,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("show_overlay_chip", false)
         set(v) = sp.edit().putBoolean("show_overlay_chip", v).apply()
 
+    /** Apps whose screen is never captured and commands never run while they are in front. */
+    var blockedApps: Set<String>
+        get() = sp.getStringSet("blocked_apps", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("blocked_apps", v).apply()
+
     companion object {
         const val DEFAULT_URL = "ws://127.0.0.1:8765/v1/session"
         const val DEFAULT_PROVIDER = "openrouter:anthropic/claude-haiku-5.5"

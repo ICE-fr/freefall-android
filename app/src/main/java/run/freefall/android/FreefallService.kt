@@ -13,6 +13,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.PowerManager
 import android.os.Handler
@@ -62,7 +64,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         const val EXTRA_CONSENT = "consent"
         const val EXTRA_SPEAK = "speak"
         private const val CHANNEL = "freefall_agent"
+        private const val CHANNEL_RESULT = "freefall_result"
         private const val NOTIF_ID = 41
+        private const val RESULT_NOTIF_ID = 42
 
         @Volatile
         var instance: FreefallService? = null
@@ -121,6 +125,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var paused = false
     private var resumeContinuous = false
     private var resumeWake = false
+    @Volatile private var blockedNoticePkg: String? = null
     private val wakeStartTimeout = Runnable {
         if (pendingWakeListen) {
             pendingWakeListen = false
@@ -1072,7 +1077,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             else -> brainLabel
         }
         overlay?.setLabel(shown, brainDetail)
-        AgentBus.update { it.copy(label = shown, detail = brainDetail, continuous = continuous, wake = wakeEnabled) }
+        AgentBus.update { it.copy(label = shown, detail = brainDetail, continuous = continuous, wake = wakeEnabled, paused = paused) }
         updateNotification("$shown${brainDetail?.let { d -> " · $d" } ?: ""}")
     }
 
@@ -1118,6 +1123,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             lastFrontmostBundle = pkg
             lastFocusRole = focusRole
             lastFocusTitle = focusTitle
+            if (pkg in prefs.blockedApps) {
+                if (blockedNoticePkg != pkg) {
+                    blockedNoticePkg = pkg
+                    AgentBus.log("隐私黑名单：$app（$pkg）在前台，暂停发送屏幕并拒绝操作")
+                }
+            } else if (blockedNoticePkg != null) {
+                blockedNoticePkg = null
+                AgentBus.log("隐私黑名单：已离开受限应用，恢复发送屏幕")
+            }
             scheduleState()
         }
     }
@@ -1217,6 +1231,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     lastResultTaskId = taskId
                     if (!saidInTask && !spokeErrorInTask) note?.let { speakOut(it, "结果") }
                     saidInTask = false
+                    notifyTaskFinished(state, note ?: title)
                 }
                 if (continuous) main.post { continuousTurnDone() }
             }
@@ -1353,6 +1368,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         val c = client
         val at = c?.now() ?: 0.0
         if (stopped) return CommandResult(cmd.cmdId, false, at, error = "bad_command: stopped by the user")
+        if (lastFrontmostBundle != null && lastFrontmostBundle in prefs.blockedApps) {
+            return CommandResult(cmd.cmdId, false, at, error = "blocked_app: this app is on the privacy blocklist")
+        }
         val trimmed = cmd.line.trim()
         val word = trimmed.takeWhile { it.isLetterOrDigit() || it == '_' }.lowercase(Locale.US)
         if (word.startsWith("el_")) {
@@ -1420,6 +1438,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     override fun onFrame(jpeg: ByteArray, width: Int, height: Int, captured: Double, scale: Double) {
         if (!running || shuttingDown) return
+        if (lastFrontmostBundle != null && lastFrontmostBundle in prefs.blockedApps) return
         val c = client ?: return
         if (c.session == null || c.closed) return
         lastFrameW = width
@@ -1452,6 +1471,45 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             ch.description = "屏幕/语音代理运行状态"
             ch.setShowBadge(false)
             nm.createNotificationChannel(ch)
+        }
+        if (nm.getNotificationChannel(CHANNEL_RESULT) == null) {
+            val ch = NotificationChannel(CHANNEL_RESULT, "Freehand 结果通知", NotificationManager.IMPORTANCE_DEFAULT)
+            ch.description = "后台任务完成/停止时的结果提示"
+            ch.setSound(null, null)
+            ch.setShowBadge(false)
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun notifyTaskFinished(state: String, text: String) {
+        val ok = state == "done"
+        if (!MainActivity.foreground) {
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java)
+                val pi = PendingIntent.getActivity(
+                    this, 3, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val n = Notification.Builder(this, CHANNEL_RESULT)
+                    .setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle(if (ok) "Freehand · 已完成" else "Freehand · 已停止")
+                    .setContentText(text.take(160))
+                    .setStyle(Notification.BigTextStyle().bigText(text.take(600)))
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(60_000L)
+                    .setContentIntent(pi)
+                    .build()
+                nm.notify(RESULT_NOTIF_ID, n)
+            }
+        }
+        if (!speakReplies || !ttsReady) playTone(ok)
+    }
+
+    private fun playTone(ok: Boolean) {
+        runCatching {
+            val gen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+            gen.startTone(if (ok) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK, 160)
+            main.postDelayed({ runCatching { gen.release() } }, 400)
         }
     }
 

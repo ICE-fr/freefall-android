@@ -18,6 +18,7 @@ object AgentBus {
         val error: String? = null,
         val continuous: Boolean = false,
         val wake: Boolean = false,
+        val paused: Boolean = false,
     )
 
     interface Listener {
