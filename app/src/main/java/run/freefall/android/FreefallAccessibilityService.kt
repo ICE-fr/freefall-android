@@ -3,6 +3,8 @@ package run.freefall.android
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -145,6 +147,10 @@ class FreefallAccessibilityService : AccessibilityService() {
     private fun roleOf(node: AccessibilityNodeInfo): String {
         val cls = node.className?.toString() ?: return "unknown"
         val simple = cls.substringAfterLast('.')
+        if (simple.contains("EditText", ignoreCase = true) ||
+            simple.contains("AutoComplete", ignoreCase = true) ||
+            simple.contains("TextInput", ignoreCase = true)
+        ) return "textfield"
         return when (simple) {
             "Button", "MaterialButton", "ImageButton" -> "button"
             "EditText", "TextInputEditText", "AutoCompleteTextView" -> "textfield"
@@ -164,18 +170,66 @@ class FreefallAccessibilityService : AccessibilityService() {
     private fun isEditableNode(node: AccessibilityNodeInfo): Boolean =
         node.isEditable || roleOf(node) == "textfield"
 
+    /** Roots of the active window and every interactive window (IME, popups, dialogs). */
+    private fun windowRoots(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        try { rootInActiveWindow } catch (_: Throwable) { null }?.let { out.add(it) }
+        val wins = try { windows } catch (_: Throwable) { emptyList() }
+        for (w in wins) {
+            val r = try { w.root } catch (_: Throwable) { null } ?: continue
+            if (out.none { it === r || it == r }) out.add(r)
+        }
+        return out
+    }
+
+    private fun findFocusedEditable(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            val f = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: continue
+            if (isEditableNode(f)) return f
+        }
+        return null
+    }
+
     /**
      * Type text into the focused editable field through ACTION_SET_TEXT.
      * Secure (password) fields are never read: text replaces instead of appending.
+     * Searches every interactive window, because some apps (WeChat) put the chat
+     * input in a window that is not rootInActiveWindow while the IME is up.
      */
     fun typeText(text: String): Boolean {
-        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
-        val focused = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null }
-        // Android has no keyboard broadcast: when nothing is focused (e.g. a
-        // launcher search bar), use the first visible editable field on screen.
-        val node = when {
-            focused != null && isEditableNode(focused) -> focused
-            else -> findEditable(root) ?: return false
+        // A tap and the `type` line can arrive back to back while the app is
+        // still opening its input field / keyboard, so retry briefly.
+        val deadline = SystemClock.uptimeMillis() + 400
+        var roots: List<AccessibilityNodeInfo> = emptyList()
+        var focused: AccessibilityNodeInfo? = null
+        var node: AccessibilityNodeInfo? = null
+        while (true) {
+            roots = windowRoots()
+            focused = findFocusedEditable(roots)
+            // Android has no keyboard broadcast: when nothing is focused (e.g. a
+            // launcher search bar), use the first visible editable field on screen.
+            node = focused
+            if (node == null) {
+                for (root in roots) {
+                    node = findEditable(root)
+                    if (node != null) break
+                }
+            }
+            if (node != null || SystemClock.uptimeMillis() >= deadline) break
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        if (roots.isEmpty()) {
+            AgentBus.log("输入失败：没有可访问的窗口")
+            return false
+        }
+        if (node == null) {
+            AgentBus.log("输入失败：未找到可编辑输入框（窗口数=${roots.size}）")
+            return false
         }
         if (node !== focused) {
             try {
@@ -184,15 +238,36 @@ class FreefallAccessibilityService : AccessibilityService() {
             }
         }
         val existing = if (node.isPassword) "" else node.text?.toString().orEmpty()
-        return setNodeText(node, existing + text)
+        val target = existing + text
+        if (setNodeText(node, target)) return true
+        // Some custom EditTexts reject ACTION_SET_TEXT until clicked/focused;
+        // then try a paste through the editor action.
+        try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) {}
+        try { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Throwable) {}
+        if (setNodeText(node, target)) return true
+        val pasted = try {
+            val cm = getSystemService(ClipboardManager::class.java)
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("freehand", target))
+                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } else false
+        } catch (_: Throwable) {
+            false
+        }
+        if (pasted) return true
+        AgentBus.log(
+            "输入失败：输入框拒绝写入（class=${node.className}，editable=${node.isEditable}，" +
+                "focused=${node === focused}）",
+        )
+        return false
     }
 
-    /** First visible, non-password editable field in the active window (breadth-first, capped). */
+    /** First visible, non-password editable field in the window (breadth-first, capped). */
     private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < 400) {
+        while (queue.isNotEmpty() && visited < 1200) {
             val node = queue.removeFirst()
             visited++
             if (node.isPassword) continue
@@ -211,9 +286,7 @@ class FreefallAccessibilityService : AccessibilityService() {
     /** Press the IME action (Return / Done / Send) of the focused editable field. */
     fun imeEnter(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
-        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
-        val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: return false
-        if (!isEditableNode(node)) return false
+        val node = findFocusedEditable(windowRoots()) ?: return false
         return try {
             node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         } catch (_: Throwable) {
@@ -222,8 +295,7 @@ class FreefallAccessibilityService : AccessibilityService() {
     }
 
     fun deleteLastChar(): Boolean {
-        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
-        val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: return false
+        val node = findFocusedEditable(windowRoots()) ?: return false
         if (!isEditableNode(node)) return false
         if (node.isPassword) return false
         val existing = node.text?.toString().orEmpty()
@@ -279,32 +351,36 @@ class FreefallAccessibilityService : AccessibilityService() {
         val latch = CountDownLatch(1)
         val ok = AtomicBoolean(false)
         main.post {
-            try {
-                listener?.onGestureState(true)
-                val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
-                val gd = GestureDescription.Builder().addStroke(stroke).build()
-                val accepted = dispatchGesture(gd, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        ok.set(true)
-                        listener?.onGestureState(false)
-                        latch.countDown()
-                    }
+            listener?.onGestureState(true)
+            // Let WindowManager apply FLAG_NOT_TOUCHABLE before the tap is injected,
+            // otherwise the overlay chip can still swallow this gesture.
+            main.postDelayed({
+                try {
+                    val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+                    val gd = GestureDescription.Builder().addStroke(stroke).build()
+                    val accepted = dispatchGesture(gd, object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            ok.set(true)
+                            listener?.onGestureState(false)
+                            latch.countDown()
+                        }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            listener?.onGestureState(false)
+                            latch.countDown()
+                        }
+                    }, null)
+                    if (!accepted) {
                         listener?.onGestureState(false)
                         latch.countDown()
                     }
-                }, null)
-                if (!accepted) {
+                } catch (_: Throwable) {
                     listener?.onGestureState(false)
                     latch.countDown()
                 }
-            } catch (_: Throwable) {
-                listener?.onGestureState(false)
-                latch.countDown()
-            }
+            }, 50)
         }
-        val done = latch.await(durationMs + 2500, TimeUnit.MILLISECONDS)
+        val done = latch.await(durationMs + 2600, TimeUnit.MILLISECONDS)
         if (!done) main.post { listener?.onGestureState(false) }
         return done && ok.get()
     }
