@@ -48,7 +48,8 @@ The Python side is in `app/src/main/python/`:
   `freefall.server.serve` and forwards its logs.
 
 The client executes `alarm` / `timer` with Android's standard
-`AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` intents (`EXTRA_SKIP_UI`),
+`AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` intents (`EXTRA_SKIP_UI`;
+the manifest declares `com.android.alarm.permission.SET_ALARM`),
 so the planner does not have to tap through the clock app. A weekly repeat is
 passed as `EXTRA_DAYS`; `tomorrow` is a one-shot "next HH:MM" when that time
 has already passed today, and otherwise becomes a weekly alarm on tomorrow's
