@@ -14,13 +14,13 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -30,26 +30,37 @@ import android.widget.Toast
 import run.freefall.android.core.Mode
 
 /**
- * Freefall for Android: configuration + permission checklist + start/stop,
- * push-to-talk and typed input, live status and client log. The agent itself
- * runs in [FreefallService] as a foreground service.
+ * Freefall for Android: the app is split into four tabs — Run (status,
+ * start/stop, push-to-talk and typed input), Settings (brain, models, keys),
+ * Safety (mode, consent, permissions) and Log. The agent itself runs in
+ * [FreefallService] as a foreground service.
  */
 class MainActivity : Activity(), AgentBus.Listener {
     companion object {
         private const val REQ_CAPTURE = 1001
         private const val REQ_MIC = 1002
         private const val REQ_NOTIF = 1003
+        private const val REQ_SMS = 1004
 
         private val BG = Color.parseColor("#0B0D12")
         private val CARD = Color.parseColor("#151924")
+        private val CARD_STROKE = Color.parseColor("#232A3A")
         private val FIELD = Color.parseColor("#0F121B")
         private val BORDER = Color.parseColor("#2A3245")
         private val TEXT = Color.parseColor("#EDEFF5")
         private val MUTED = Color.parseColor("#9AA3B2")
         private val ACCENT = Color.parseColor("#5B8CFF")
+        private val ACCENT_SOFT = Color.parseColor("#1C2A4D")
         private val OK_GREEN = Color.parseColor("#30D158")
         private val WARN = Color.parseColor("#FF9F0A")
-        private val DANGER = Color.parseColor("#FF6B6B")
+
+        private val TAB_TITLES = listOf("运行", "设置", "权限", "日志")
+        private val TAB_SUBS = listOf(
+            "运行 · 语音与实时操作",
+            "设置 · Brain、模型与 Key",
+            "权限 · 安全模式与系统授权",
+            "日志 · 实时输出",
+        )
     }
 
     private lateinit var prefs: Prefs
@@ -75,6 +86,11 @@ class MainActivity : Activity(), AgentBus.Listener {
     private lateinit var deepseekInput: EditText
     private lateinit var extraEnvInput: EditText
     private lateinit var confirmCheck: CheckBox
+    private lateinit var headerSub: TextView
+    private lateinit var headerStatus: TextView
+    private lateinit var screens: List<View>
+    private lateinit var navItems: List<TextView>
+    private var selectedTab = 0
     private val permStatus = HashMap<String, TextView>()
     private val logBuffer = StringBuilder()
 
@@ -117,6 +133,12 @@ class MainActivity : Activity(), AgentBus.Listener {
         window.statusBarColor = BG
         window.navigationBarColor = BG
         setContentView(buildUi())
+        showTab(savedInstanceState?.getInt("tab", 0) ?: 0)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", selectedTab)
     }
 
     override fun onResume() {
@@ -144,38 +166,203 @@ class MainActivity : Activity(), AgentBus.Listener {
         prefs.confirmations = confirmCheck.isChecked
     }
 
-    // ------------------------------------------------------------ UI
+    // ------------------------------------------------------------ UI shell
 
     private fun buildUi(): View {
-        val scroll = ScrollView(this).apply { setBackgroundColor(BG) }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(d(16), d(18), d(16), d(28))
+            setBackgroundColor(BG)
+        }
+
+        // Header with a live status pill visible on every tab.
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(18), d(16), d(18), d(12))
+        }
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(textView("Freefall", 24f, TEXT, bold = true))
+        headerSub = textView(TAB_SUBS[0], 12f, MUTED)
+        titles.addView(headerSub)
+        header.addView(titles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerStatus = textView("未运行", 12f, MUTED, bold = true).apply {
+            background = rounded(Color.parseColor("#171C29"), 20f, BORDER)
+            setPadding(d(12), d(6), d(12), d(6))
+        }
+        header.addView(headerStatus)
+        root.addView(header)
+
+        val content = FrameLayout(this)
+        screens = listOf(screenRun(), screenSettings(), screenSafety(), screenLog())
+        for (s in screens) {
+            content.addView(
+                s,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        }
+        root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        root.addView(
+            View(this).apply { setBackgroundColor(CARD_STROKE) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, d(1)),
+        )
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#0E1119"))
+            setPadding(d(8), d(8), d(8), d(8))
+        }
+        navItems = TAB_TITLES.mapIndexed { i, title ->
+            val item = textView(title, 13f, MUTED, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, d(10), 0, d(10))
+                isClickable = true
+                setOnClickListener { showTab(i) }
+            }
+            nav.addView(
+                item,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = d(4)
+                    marginEnd = d(4)
+                },
+            )
+            item
+        }
+        root.addView(nav)
+        return root
+    }
+
+    private fun showTab(index: Int) {
+        val i = index.coerceIn(0, screens.size - 1)
+        selectedTab = i
+        screens.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
+        navItems.forEachIndexed { n, item ->
+            val selected = n == i
+            item.setTextColor(if (selected) TEXT else MUTED)
+            item.background = if (selected) rounded(ACCENT_SOFT, 12f) else null
+        }
+        headerSub.text = TAB_SUBS[i]
+    }
+
+    private fun screen(build: LinearLayout.() -> Unit): View {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(BG)
+            isFillViewport = true
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(16), d(10), d(16), d(28))
+            build()
         }
         scroll.addView(
-            root,
-            android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-            ),
+            column,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
         )
+        return scroll
+    }
 
-        root.addView(textView("Freefall", 26f, TEXT, bold = true))
-        root.addView(textView("语音 + 屏幕代理 · Android 客户端（连接 Freefall brain）", 13f, MUTED).apply {
-            setPadding(0, d(2), 0, d(14))
-        })
+    // ------------------------------------------------------------ Run tab
 
-        // --- status
-        root.addView(card {
+    private fun screenRun(): View = screen {
+        addView(card {
             addView(textView("状态", 12f, MUTED, bold = true))
-            statusText = textView("未运行", 19f, MUTED, bold = true).apply { setPadding(0, d(4), 0, d(2)) }
+            statusText = textView("未运行", 20f, MUTED, bold = true).apply { setPadding(0, d(4), 0, d(2)) }
             addView(statusText)
             infoText = textView("服务未启动", 12f, MUTED).apply { setLineSpacing(0f, 1.15f) }
             addView(infoText)
         })
 
-        // --- brain address
-        root.addView(card {
+        addView(linearRow {
+            startBtn = action("开始（授权录屏）", ACCENT, Color.WHITE).apply {
+                setOnClickListener { startFlow() }
+            }
+            stopBtn = action("停止", Color.parseColor("#222838"), TEXT, BORDER).apply {
+                setOnClickListener {
+                    stopService(Intent(this@MainActivity, FreefallService::class.java))
+                    AgentBus.log("正在停止…")
+                }
+            }
+            addView(startBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = d(10)
+            })
+        })
+
+        addView(card {
+            setPadding(d(14), d(12), d(14), d(14))
+            addView(textView("按住说话（松开后发送给 brain 转写）", 12f, MUTED, bold = true))
+            pttBtn = action("按住说话", ACCENT_SOFT, Color.WHITE, ACCENT).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setPadding(d(14), d(18), d(14), d(18))
+                setOnTouchListener { v, e ->
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            v.alpha = 0.7f
+                            val svc = FreefallService.instance
+                            if (svc != null && AgentBus.state.running) svc.startTalk() else AgentBus.log("请先启动代理")
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            v.alpha = 1f
+                            v.performClick()
+                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            v.alpha = 1f
+                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                setOnClickListener {}
+            }
+            addView(pttBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(8)
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                input = EditText(this@MainActivity).apply {
+                    setHint("或输入请求，例如：明天八点半叫我起床")
+                    setHintTextColor(MUTED)
+                    setTextColor(TEXT)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    background = rounded(FIELD, 10f, BORDER)
+                    setPadding(d(12), d(10), d(12), d(10))
+                    maxLines = 4
+                }
+                sendBtn = action("发送", ACCENT, Color.WHITE).apply {
+                    setOnClickListener { sendTyped() }
+                }
+                addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = d(8)
+                })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(10)
+            })
+        })
+
+        addView(card {
+            addView(textView("快速上手", 12f, MUTED, bold = true))
+            addView(textView(
+                "1. 在「设置」配置 Brain 与模型 Key；\n" +
+                    "2. 在「权限」选择安全模式，授权麦克风、悬浮窗、无障碍，以及短信/修改系统设置（按需）；\n" +
+                    "3. 回到这里点「开始（授权录屏）」，然后按住说话或输入请求。\n" +
+                    "支持的原生命令：闹钟、计时器、短信、拨号、网址、导航、分享、音量、亮度、手电筒。",
+                12f, MUTED,
+            ).apply {
+                setPadding(0, d(6), 0, 0)
+                setLineSpacing(0f, 1.3f)
+            })
+        })
+    }
+
+    // ------------------------------------------------------------ Settings tab
+
+    private fun screenSettings(): View = screen {
+        addView(card {
             addView(textView("Brain 地址", 12f, MUTED, bold = true))
             addView(textView("内置 brain 运行时保持默认 ws://127.0.0.1:8765/v1/session；关闭内置 brain 后可填电脑地址 ws://电脑IP:8765/v1/session，或用 adb reverse tcp:8765 tcp:8765", 11f, MUTED).apply {
                 setPadding(0, d(2), 0, d(8))
@@ -196,8 +383,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             })
         })
 
-        // --- embedded brain
-        root.addView(card {
+        addView(card {
             addView(textView("内置 brain（服务器已随 APK 打包）", 12f, MUTED, bold = true))
             addView(textView("在本机运行原版 freefall serve（Python 3.13 + websockets/httpx/Pillow）。需要模型 API Key 和联网；地址须是本机回环。", 11f, MUTED).apply {
                 setPadding(0, d(2), 0, d(6))
@@ -239,9 +425,12 @@ class MainActivity : Activity(), AgentBus.Listener {
                 setPadding(0, d(6), 0, 0)
             })
         })
+    }
 
-        // --- mode
-        root.addView(card {
+    // ------------------------------------------------------------ Safety tab
+
+    private fun screenSafety(): View = screen {
+        addView(card {
             addView(textView("安全模式", 12f, MUTED, bold = true))
             modeGroup = RadioGroup(this@MainActivity).apply { orientation = RadioGroup.VERTICAL }
             val items = listOf(
@@ -307,8 +496,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(speakCheck)
         })
 
-        // --- permissions
-        root.addView(card {
+        addView(card {
             addView(textView("权限清单（对应 macOS 版的辅助功能 / 录屏 / 麦克风授权）", 12f, MUTED, bold = true).apply {
                 setPadding(0, 0, 0, d(6))
             })
@@ -321,6 +509,14 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(permRow("a11y", "无障碍服务", "读取界面、点击、输入、滚动；音量下键 ×2 停止", "去开启") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             })
+            addView(permRow("sms", "短信", "sms 原生命令：发送短信", "授权") {
+                requestPermissions(arrayOf(Manifest.permission.SEND_SMS), REQ_SMS)
+            })
+            addView(permRow("writesettings", "修改系统设置", "brightness 原生命令：调节屏幕亮度", "授权") {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")),
+                )
+            })
             addView(permRow("notif", "通知", "前台服务通知（Android 13+ 可选）", "授权") {
                 if (Build.VERSION.SDK_INT >= 33) {
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
@@ -328,86 +524,16 @@ class MainActivity : Activity(), AgentBus.Listener {
                     startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 }
             })
-        })
-
-        // --- start / stop
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            startBtn = action("开始（授权录屏）", ACCENT, Color.WHITE).apply {
-                setOnClickListener { startFlow() }
-            }
-            stopBtn = action("停止", Color.parseColor("#222838"), TEXT, BORDER).apply {
-                setOnClickListener {
-                    stopService(Intent(this@MainActivity, FreefallService::class.java))
-                    AgentBus.log("正在停止…")
-                }
-            }
-            addView(startBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = d(10)
+            addView(textView("闹钟、计时器、拨号、网址、导航、分享、音量、手电筒不需要额外权限。", 11f, MUTED).apply {
+                setPadding(0, d(8), 0, 0)
             })
         })
+    }
 
-        // --- talk
-        root.addView(card {
-            setPadding(d(14), d(12), d(14), d(14))
-            addView(textView("按住说话（松开后发送给 brain 转写）", 12f, MUTED, bold = true))
-            pttBtn = action("按住说话", Color.parseColor("#1C2A4D"), Color.WHITE, ACCENT).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                setPadding(d(14), d(18), d(14), d(18))
-                setOnTouchListener { v, e ->
-                    when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            v.alpha = 0.7f
-                            val svc = FreefallService.instance
-                            if (svc != null && AgentBus.state.running) svc.startTalk() else AgentBus.log("请先启动代理")
-                            true
-                        }
-                        MotionEvent.ACTION_UP -> {
-                            v.alpha = 1f
-                            v.performClick()
-                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
-                            true
-                        }
-                        MotionEvent.ACTION_CANCEL -> {
-                            v.alpha = 1f
-                            FreefallService.instance?.takeIf { AgentBus.state.running }?.stopTalk()
-                            true
-                        }
-                        else -> false
-                    }
-                }
-                setOnClickListener {}
-            }
-            addView(pttBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = d(8)
-            })
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                input = EditText(this@MainActivity).apply {
-                    setHint("或输入请求，例如：打开设置并关闭蓝牙")
-                    setHintTextColor(MUTED)
-                    setTextColor(TEXT)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    background = rounded(FIELD, 10f, BORDER)
-                    setPadding(d(12), d(10), d(12), d(10))
-                    maxLines = 4
-                }
-                sendBtn = action("发送", ACCENT, Color.WHITE).apply {
-                    setOnClickListener { sendTyped() }
-                }
-                addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = d(8)
-                })
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = d(10)
-            })
-        })
+    // ------------------------------------------------------------ Log tab
 
-        // --- log
-        root.addView(card {
+    private fun screenLog(): View = screen {
+        addView(card {
             addView(textView("日志", 12f, MUTED, bold = true).apply { setPadding(0, 0, 0, d(6)) })
             logText = textView("", 11f, Color.parseColor("#A9B4C6")).apply {
                 typeface = Typeface.MONOSPACE
@@ -416,20 +542,30 @@ class MainActivity : Activity(), AgentBus.Listener {
             }
             addView(logText)
         })
-
         if (logBuffer.isEmpty()) logBuffer.append("就绪。授权后点击「开始」，brain 运行在电脑上。\n")
         logText.text = logBuffer
-        return scroll
     }
+
+    // ------------------------------------------------------------ helpers
 
     private fun card(build: LinearLayout.() -> Unit): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(CARD, 16f, Color.parseColor("#232A3A"))
+            background = rounded(CARD, 16f, CARD_STROKE)
             setPadding(d(14), d(12), d(14), d(12))
             build()
         }.also { c ->
-            // layout params must be set once the view gets a parent; wrap in a container
+            c.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(12) }
+        }
+
+    private fun linearRow(build: LinearLayout.() -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            build()
+        }.also { c ->
             c.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -526,6 +662,8 @@ class MainActivity : Activity(), AgentBus.Listener {
         setPerm("mic", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         setPerm("overlay", Settings.canDrawOverlays(this))
         setPerm("a11y", FreefallAccessibilityService.isReady() || accessibilityEnabled())
+        setPerm("sms", checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED)
+        setPerm("writesettings", Settings.System.canWrite(this))
         val notifOk = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         setPerm("notif", notifOk, optionalMissing = true)
@@ -534,9 +672,11 @@ class MainActivity : Activity(), AgentBus.Listener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         updatePerms()
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (requestCode == REQ_MIC) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             AgentBus.log(if (granted) "已授予麦克风权限" else "麦克风权限未授予：按住说话不可用")
+        } else if (requestCode == REQ_SMS) {
+            AgentBus.log(if (granted) "已授予短信权限" else "短信权限未授予：sms 命令不可用")
         }
     }
 
@@ -615,6 +755,14 @@ class MainActivity : Activity(), AgentBus.Listener {
     // ------------------------------------------------------------ AgentBus
 
     override fun onState(state: AgentBus.State) {
+        headerStatus.text = if (state.running) "运行中" else "未运行"
+        headerStatus.setTextColor(
+            when {
+                !state.running -> MUTED
+                state.label == "Paused" || state.label == "Waiting for you" -> WARN
+                else -> OK_GREEN
+            },
+        )
         statusText.text = if (state.running) {
             state.label + (state.detail?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
         } else {

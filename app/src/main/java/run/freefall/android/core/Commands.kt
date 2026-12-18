@@ -37,6 +37,22 @@ sealed class Line {
     data class Alarm(val hour: Int, val minute: Int, val label: String?, val days: String?) : Line()
     /** Android native: timer SECONDS ["label"] */
     data class Timer(val seconds: Int, val label: String?) : Line()
+    /** Android native: sms NUMBER "text" */
+    data class Sms(val number: String, val text: String) : Line()
+    /** Android native: call NUMBER (opens the dialer) */
+    data class Call(val number: String) : Line()
+    /** Android native: url URL */
+    data class Url(val url: String) : Line()
+    /** Android native: volume 0-100|up|down|mute */
+    data class Volume(val value: String) : Line()
+    /** Android native: brightness 0-100|up|down */
+    data class Brightness(val value: String) : Line()
+    /** Android native: flashlight on|off */
+    data class Flashlight(val on: Boolean) : Line()
+    /** Android native: navigate "place" */
+    data class Navigate(val place: String) : Line()
+    /** Android native: share "text" */
+    data class Share(val text: String) : Line()
     data class NoInput(val verb: String) : Line()
 
     fun isElement(): Boolean = this is PressElement || this is TypeElement || this is FocusElement
@@ -49,6 +65,11 @@ sealed class Line {
         else -> null
     }
     fun postsInput(): Boolean = this !is NoInput && this !is Wait
+    /** Android native commands (executed by Executor.native, not by gestures). */
+    fun isNative(): Boolean = when (this) {
+        is Alarm, is Timer, is Sms, is Call, is Url, is Volume, is Brightness, is Flashlight, is Navigate, is Share -> true
+        else -> false
+    }
 }
 
 object Commands {
@@ -140,6 +161,26 @@ object Commands {
 
     private fun isQuoted(s: String): Boolean =
         s.length >= 2 && (s[0] == '"' || s[0] == '\'') && s.last() == s[0]
+
+    private fun validNumber(s: String): Boolean {
+        val t = s.trim()
+        return t.length in 1..40 && Regex("[0-9+*#()\\-\\s]+").matches(t) && t.count { it.isDigit() } >= 2
+    }
+
+    /** Unquote the leading quoted string; returns (text, chars consumed) or null when unterminated. */
+    private fun quotedAt(s: String): Pair<String, Int>? {
+        if (s.isEmpty() || (s[0] != '"' && s[0] != '\'')) return null
+        val q = s[0]
+        var i = 1
+        var escaped = false
+        while (i < s.length) {
+            val c = s[i]
+            if (!escaped && c == q) return unquote(s.substring(0, i + 1)) to (i + 1)
+            escaped = !escaped && c == '\\'
+            i++
+        }
+        return null
+    }
 
     private fun elementId(rest: String): Pair<Int, String> {
         if (!rest.startsWith("#")) throw BadCommand("missing #N")
@@ -275,6 +316,78 @@ object Commands {
                 if (tail.isNotEmpty() && !isQuoted(tail)) throw BadCommand("timer takes an optional quoted label")
                 val label = if (tail.isEmpty()) null else unquote(tail).take(120)
                 Line.Timer(seconds, label)
+            }
+            "sms" -> {
+                val quoteIdx = listOf(rest.indexOf('"'), rest.indexOf('\'')).filter { it >= 0 }.minOrNull()
+                if (quoteIdx == null) {
+                    throw BadCommand(
+                        if (Regex("\\S+\\s+\\S").containsMatchIn(rest)) "sms text must be quoted: sms 10086 \"hello\""
+                        else "sms needs a number and text: sms 10086 \"hello\"",
+                    )
+                }
+                val number = rest.substring(0, quoteIdx).trim()
+                if (!validNumber(number)) throw BadCommand("sms needs a phone number and text: sms 10086 \"hello\"")
+                val tail = rest.substring(quoteIdx)
+                val parsed = quotedAt(tail) ?: throw BadCommand("unterminated quoted string")
+                if (parsed.second != tail.length) throw BadCommand("sms takes only a number and one quoted text")
+                val text = parsed.first.trim()
+                if (text.isEmpty() || text.length > 1000) throw BadCommand("sms text must be 1-1000 characters")
+                Line.Sms(number, text)
+            }
+            "call" -> {
+                val number = rest.trim()
+                if (!validNumber(number)) throw BadCommand("call needs a phone number, e.g. call 10086")
+                Line.Call(number)
+            }
+            "url" -> {
+                val tail = rest.trim()
+                val url = if (tail.startsWith("\"") || tail.startsWith("'")) {
+                    val parsed = quotedAt(tail) ?: throw BadCommand("unterminated quoted string")
+                    if (parsed.second != tail.length) throw BadCommand("url takes one address, e.g. url https://example.com")
+                    parsed.first
+                } else tail
+                if (!Regex("(?i)^https?://\\S+$").matches(url) || url.length > 2000) {
+                    throw BadCommand("url needs an http:// or https:// address, e.g. url https://example.com")
+                }
+                Line.Url(url)
+            }
+            "volume", "brightness" -> {
+                val setting = rest.trim().lowercase()
+                val words = if (verb == "volume") setOf("up", "down", "mute") else setOf("up", "down")
+                val value = if (setting in words) setting else {
+                    val n = if (Regex("\\d{1,3}").matches(setting)) setting.toIntOrNull() else null
+                    if (n == null || n !in 0..100) {
+                        throw BadCommand(if (verb == "volume") "volume needs 0-100, up, down | mute" else "brightness needs 0-100, up, down")
+                    }
+                    n.toString()
+                }
+                if (verb == "volume") Line.Volume(value) else Line.Brightness(value)
+            }
+            "flashlight" -> when (rest.trim().lowercase()) {
+                "on" -> Line.Flashlight(true)
+                "off" -> Line.Flashlight(false)
+                else -> throw BadCommand("flashlight needs on or off")
+            }
+            "navigate" -> {
+                val tail = rest.trim()
+                var place = if (tail.startsWith("\"") || tail.startsWith("'")) {
+                    val parsed = quotedAt(tail) ?: throw BadCommand("unterminated quoted string")
+                    if (parsed.second != tail.length) throw BadCommand("navigate takes one quoted place")
+                    parsed.first
+                } else tail
+                place = place.trim().replace(Regex("\\s+"), " ")
+                if (place.isEmpty() || place.length > 300) throw BadCommand("navigate needs a place")
+                Line.Navigate(place)
+            }
+            "share" -> {
+                val tail = rest.trim()
+                val textValue = if (tail.startsWith("\"") || tail.startsWith("'")) {
+                    val parsed = quotedAt(tail) ?: throw BadCommand("unterminated quoted string")
+                    if (parsed.second != tail.length) throw BadCommand("share takes one quoted text")
+                    parsed.first
+                } else tail
+                if (textValue.isBlank() || textValue.length > 2000) throw BadCommand("share needs text")
+                Line.Share(textValue)
             }
             "inspect", "say", "done", "note", "task", "point" -> Line.NoInput(verb)
             "" -> throw BadCommand("empty line")

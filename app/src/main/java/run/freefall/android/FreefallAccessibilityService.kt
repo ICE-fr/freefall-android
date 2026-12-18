@@ -1,18 +1,25 @@
 package run.freefall.android
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.provider.AlarmClock
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.telephony.SmsManager
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -526,6 +533,128 @@ class FreefallAccessibilityService : AccessibilityService() {
         if (!label.isNullOrBlank()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label.take(120))
         launchOrThrow(intent, "timer $seconds")
         return JSONObject().put("via", "pid-events").put("timer_seconds", seconds)
+    }
+
+    private var torchCameraId: String? = null
+
+    /** Android native SMS through SmsManager (needs the SEND_SMS runtime permission). */
+    @Throws(BadOpen::class)
+    fun sendSms(number: String, text: String): JSONObject {
+        if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            throw BadOpen("SEND_SMS permission is not granted; grant 短信 in the Freefall app's 权限 page")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val sms = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+            val parts = sms.divideMessage(text)
+            if (parts.size > 1) sms.sendMultipartTextMessage(number, null, parts, null, null)
+            else sms.sendTextMessage(number, null, text, null, null)
+        } catch (e: SecurityException) {
+            throw BadOpen("SEND_SMS permission is not granted: ${e.message}")
+        } catch (e: Exception) {
+            throw BadOpen("SMS failed: ${e.message}")
+        }
+        return JSONObject().put("via", "pid-events").put("sms_to", number).put("chars", text.length)
+    }
+
+    /** Open the dialer with the number filled in (ACTION_DIAL needs no permission). */
+    @Throws(BadOpen::class)
+    fun dial(number: String): JSONObject {
+        launchOrThrow(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "call $number")
+        return JSONObject().put("via", "pid-events").put("dialer", number)
+    }
+
+    @Throws(BadOpen::class)
+    fun openUrl(url: String): JSONObject {
+        launchOrThrow(Intent(Intent.ACTION_VIEW, Uri.parse(url)), url)
+        return JSONObject().put("via", "pid-events").put("opened_url", url)
+    }
+
+    @Throws(BadOpen::class)
+    fun navigate(place: String): JSONObject {
+        launchOrThrow(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))), "navigate $place")
+        return JSONObject().put("via", "pid-events").put("navigating_to", place)
+    }
+
+    @Throws(BadOpen::class)
+    fun shareText(text: String): JSONObject {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        val chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launchOrThrow(chooser, "share")
+        return JSONObject().put("via", "pid-events").put("shared", true)
+    }
+
+    /** Media volume: 0-100, up, down or mute (STREAM_MUSIC). */
+    @Throws(BadOpen::class)
+    fun setVolume(value: String): JSONObject {
+        val am = getSystemService(AudioManager::class.java)
+        val stream = AudioManager.STREAM_MUSIC
+        val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        val cur = am.getStreamVolume(stream)
+        val step = (max / 10).coerceAtLeast(1)
+        val target = when (value) {
+            "up" -> (cur + step).coerceAtMost(max)
+            "down" -> (cur - step).coerceAtLeast(0)
+            "mute" -> 0
+            else -> ((value.toIntOrNull() ?: throw BadOpen("bad volume \"$value\"")) * max / 100).coerceIn(0, max)
+        }
+        try {
+            am.setStreamVolume(stream, target, 0)
+        } catch (e: SecurityException) {
+            throw BadOpen("system refused the volume change: ${e.message}")
+        }
+        return JSONObject().put("via", "pid-events").put("volume", target * 100 / max)
+    }
+
+    /** Screen brightness: 0-100, up or down (needs the WRITE_SETTINGS special access). */
+    @Throws(BadOpen::class)
+    fun setBrightness(value: String): JSONObject {
+        if (!Settings.System.canWrite(this)) {
+            throw BadOpen("WRITE_SETTINGS is not granted; enable 修改系统设置 for Freefall in the 权限 page")
+        }
+        val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        val target = when (value) {
+            "up" -> (cur + 26).coerceAtMost(255)
+            "down" -> (cur - 26).coerceAtLeast(1)
+            else -> ((value.toIntOrNull() ?: throw BadOpen("bad brightness \"$value\"")) * 255 / 100).coerceIn(0, 255)
+        }
+        try {
+            // Write the value before switching to manual: Honor/Huawei ROMs react to the
+            // mode change by restoring their saved slider value, dropping a value written first.
+            if (!Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, target)) {
+                throw BadOpen("writing system settings was refused")
+            }
+            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        } catch (e: SecurityException) {
+            throw BadOpen("WRITE_SETTINGS was refused: ${e.message}")
+        }
+        // Read back what the system actually holds; some ROMs (Honor/Huawei) re-enable
+        // auto brightness right after an app write, so the requested value may not stick.
+        val after = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, target)
+        val auto = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) ==
+            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        return JSONObject().put("via", "pid-events").put("brightness", after * 100 / 255)
+            .put("requested", target * 100 / 255).put("auto", auto)
+    }
+
+    @Throws(BadOpen::class)
+    fun setFlashlight(on: Boolean): JSONObject {
+        val cm = getSystemService(CameraManager::class.java)
+        val id = torchCameraId ?: try {
+            cm.cameraIdList.firstOrNull { cam ->
+                cm.getCameraCharacteristics(cam).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: throw BadOpen("this device has no flashlight")
+        } catch (e: BadOpen) {
+            throw e
+        } catch (e: Exception) {
+            throw BadOpen("cannot query cameras: ${e.message}")
+        }.also { torchCameraId = it }
+        try {
+            cm.setTorchMode(id, on)
+        } catch (e: Exception) {
+            throw BadOpen("torch toggle failed: ${e.message}")
+        }
+        return JSONObject().put("via", "pid-events").put("flashlight", if (on) "on" else "off")
     }
 
     private fun launchOrThrow(intent: Intent, target: String) {

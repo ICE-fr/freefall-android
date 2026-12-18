@@ -166,6 +166,37 @@ class CommandsTest {
         assertEquals(null, Draw.parse("click 10 20"))
     }
 
+    @Test fun parsesExtendedAndroidNativeCommands() {
+        val sms = Commands.parse("sms +86 138-0013-8000 \"查话费\"") as Line.Sms
+        assertEquals("+86 138-0013-8000", sms.number); assertEquals("查话费", sms.text)
+        val sms2 = Commands.parse("sms 10086 \"a \\\"b\\\" c\"") as Line.Sms
+        assertEquals("10086", sms2.number); assertEquals("a \"b\" c", sms2.text)
+        assertEquals(Line.Call("10086"), Commands.parse("call 10086"))
+        assertEquals(Line.Url("https://example.com/a?b=1"), Commands.parse("url https://example.com/a?b=1"))
+        assertEquals(Line.Url("https://example.com"), Commands.parse("url \"https://example.com\""))
+        assertEquals(Line.Volume("50"), Commands.parse("volume 50"))
+        assertEquals(Line.Volume("up"), Commands.parse("volume UP"))
+        assertEquals(Line.Volume("mute"), Commands.parse("volume mute"))
+        assertEquals(Line.Brightness("30"), Commands.parse("brightness 30"))
+        assertEquals(Line.Brightness("down"), Commands.parse("brightness down"))
+        assertEquals(Line.Flashlight(true), Commands.parse("flashlight on"))
+        assertEquals(Line.Flashlight(false), Commands.parse("flashlight off"))
+        assertEquals(Line.Navigate("北京西站"), Commands.parse("navigate \"北京西站\""))
+        assertEquals(Line.Share("hello world"), Commands.parse("share \"hello world\""))
+        for (line in listOf("sms 10086", "sms 10086 hello", "sms 10086 \"x\" extra", "sms abc \"x\"", "call", "call abc",
+            "url example.com", "url ftp://x", "volume 101", "volume 10 up", "brightness mute", "flashlight maybe",
+            "navigate \"\"", "share \"\"", "share \"unterminated", "navigate \"unterminated", "url \"https://x.com")) {
+            try {
+                Commands.parse(line)
+                fail("expected bad command: $line")
+            } catch (_: BadCommand) {
+            }
+        }
+        assertTrue(Commands.parse("sms 10086 \"hi\"").isNative())
+        assertTrue(Commands.parse("share \"hi\"").isNative())
+        assertTrue(!Commands.parse("click 1 2").isNative())
+    }
+
     @Test fun drawColorNamesAndHex() {
         assertEquals(0xFFFF453A.toInt(), Draw.colorArgb("red", 0))
         assertEquals(0x800A84FF.toInt(), Draw.colorArgb("#0A84FF80", 0))

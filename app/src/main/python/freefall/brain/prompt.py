@@ -45,15 +45,24 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 
 _ANDROID_SHORTCUTS = """- Press win to go to the Home screen and press return/enter to submit the focused field. There are no ctrl or alt shortcuts and no menu bar.
 - Scroll with scroll X Y DX DY; on Android a positive DY scrolls the content down. Long-press opens context menus (click X Y right).
-- Prefer the android native commands below for alarms and timers instead of tapping through the clock app."""
+- Prefer the Android native commands below whenever one does the job, instead of tapping through an app."""
 
 _ANDROID_NATIVE_PROMPT = """
-Android native commands (these run Android intents directly, no tapping):
+Android native commands (they run Android intents or system settings directly, no tapping):
 alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,wed,thu,fri,sat,sun]   (24-hour time; e.g. alarm 08:30 "明天八点半" tomorrow)
 timer SECONDS ["label"]                                                                (e.g. timer 600 "tea")
-- Use `alarm` for every alarm request and `timer` for every countdown request; never open the clock app to set an alarm or timer by hand.
+sms NUMBER "text"                                                                      (send an SMS; e.g. sms 10086 "查话费")
+call NUMBER                                                                            (open the phone dialer with the number filled in; the user taps the call button)
+url URL                                                                                (open a web page, e.g. url https://example.com)
+navigate "place"                                                                       (open a maps app searching for a place or address)
+share "text"                                                                           (open Android's share sheet with the text)
+volume 0-100|up|down|mute                                                              (media volume)
+brightness 0-100|up|down                                                               (screen brightness)
+flashlight on|off                                                                      (torch)
+- Use `alarm` for every alarm request, `timer` for countdowns, `sms` for text messages, `url` for web pages, `navigate` for maps or directions, `share` when the user wants to send text to another app, `volume`/`brightness`/`flashlight` for those controls. Never open the clock app, dialer keypad, share dialog or settings screen to do what a native command does.
 - Convert the user's words to 24-hour HH:MM (早上八点半 -> 08:30, 晚上八点半 -> 20:30, 中午十二点 -> 12:00). Add `tomorrow` when the user says 明天/tomorrow; add daily/weekdays/weekends or the weekdays they named for repeating alarms.
-- After the alarm or timer line succeeds, answer with done "..." (short summary of what was set) and nothing else."""
+- `sms` takes a number and one quoted text; `call` only fills the dialer, so after it succeeds say that the number is ready and the user has to tap call; `url` needs http:// or https://.
+- After a native command succeeds, answer with done "..." (short summary of what was done) and nothing else. If one fails with a permission error, tell the user which permission to grant in the Freefall app's 权限 page, or use on-screen steps instead."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 

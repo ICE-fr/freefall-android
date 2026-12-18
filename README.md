@@ -40,20 +40,32 @@ The Python side is in `app/src/main/python/`:
 
 - `freefall/` — upstream `freefall` package source (LICENSE included) with a
   small Android patch: `platform: "android"` is accepted, the planner prompt
-  is Android-specific, and two Android native commands are added to the
-  grammar and the prompt:
+  is Android-specific, and Android native commands are added to the grammar
+  and the prompt:
   - `alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]`
   - `timer SECONDS ["label"]`
+  - `sms NUMBER "text"` · `call NUMBER` (opens the dialer)
+  - `url URL` · `navigate "place"` · `share "text"`
+  - `volume 0-100|up|down|mute` · `brightness 0-100|up|down` ·
+    `flashlight on|off`
 - `freefall_android.py` — the Kotlin↔Python bridge that starts/stops
   `freefall.server.serve` and forwards its logs.
 
-The client executes `alarm` / `timer` with Android's standard
-`AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` intents (`EXTRA_SKIP_UI`;
-the manifest declares `com.android.alarm.permission.SET_ALARM`),
-so the planner does not have to tap through the clock app. A weekly repeat is
-passed as `EXTRA_DAYS`; `tomorrow` is a one-shot "next HH:MM" when that time
-has already passed today, and otherwise becomes a weekly alarm on tomorrow's
-weekday (Android's alarm intent has no one-shot future-date extra).
+The client executes native commands with Android's standard intents / system
+APIs instead of tapping apps, so the planner does not have to drive the clock
+app, dialer keypad or share dialog:
+
+| Command | Android API | Notes / permission |
+| --- | --- | --- |
+| `alarm` / `timer` | `AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` | `SET_ALARM` (normal); `EXTRA_SKIP_UI=true`; `tomorrow` is one-shot "next HH:MM" when that time passed today, otherwise a weekly alarm on tomorrow's weekday (Android's alarm intent has no one-shot future-date extra) |
+| `sms` | `SmsManager.sendTextMessage` (multipart for long texts) | runtime `SEND_SMS` (授权 in 权限 tab) |
+| `call` | `Intent.ACTION_DIAL` (`tel:`) | fills the dialer; the user taps call |
+| `url` | `Intent.ACTION_VIEW` | opens the browser |
+| `navigate` | `Intent.ACTION_VIEW` (`geo:0,0?q=`) | opens the maps app |
+| `share` | `Intent.ACTION_SEND` + chooser | opens the share sheet |
+| `volume` | `AudioManager` (media stream) | percentage or up/down/mute |
+| `brightness` | `Settings.System.SCREEN_BRIGHTNESS` (manual mode) | special access `WRITE_SETTINGS` (授权 in 权限 tab) |
+| `flashlight` | `CameraManager.setTorchMode` | no permission |
 
 Only the dependencies `freefall serve` needs at runtime are bundled:
 `websockets==15.0.1`, `httpx==0.29.0` (+ `anyio`, `httpcore`, `h11`, `idna`,
@@ -64,11 +76,21 @@ not bundled.
 
 ## Run
 
-1. Install the APK and grant, in the app's permission checklist:
-   microphone, overlay (悬浮窗), the Freefall accessibility service, and
-   notifications (optional).
+The app has four bottom tabs:
 
-2. In the **内置 brain** card keep **在手机内运行 brain** checked (default) and
+- **运行** — live status, 开始/停止, hold-to-talk button, typed request box;
+- **设置** — Brain address, embedded brain toggle, planner/decider/stt and API
+  keys;
+- **权限** — safety mode, Drive consent, confirmation toggle, TTS, and the
+  permission checklist (microphone, overlay, accessibility, SMS, modify system
+  settings, notifications);
+- **日志** — the live client/brain log.
+
+1. Install the APK and in the **权限** tab grant: microphone, overlay (悬浮窗),
+   the Freefall accessibility service, notifications (optional), and SMS /
+   modify system settings if you use the `sms` / `brightness` commands.
+
+2. In the **设置** tab keep **在手机内运行 brain** checked (default) and
    fill in:
 
    - Planner `provider` (default `openrouter:anthropic/claude-haiku-5.5`)
@@ -84,8 +106,8 @@ not bundled.
    `structured:deepseek:deepseek-flash`, `stt` = `deepseek:asr`, and
    `DEEPSEEK_API_KEY` set.
 
-   Keep the brain address `ws://127.0.0.1:8765/v1/session`. Tap **开始** and
-   accept the screen-capture prompt; the service starts the embedded brain,
+   Keep the brain address `ws://127.0.0.1:8765/v1/session`. Go to **运行**, tap
+   **开始** and accept the screen-capture prompt; the service starts the embedded brain,
    waits for `127.0.0.1:8765`, then connects. Brain notes and errors appear in
    the app log prefixed `[brain]`.
 
@@ -122,7 +144,9 @@ spoken with the system TTS.
 
 ## Protocol mapping
 
-- `session.create`: `platform: "linux"` (the closest keyboard model),
+- `session.create`: `platform: "android"` when using the embedded brain (the
+  patched brain accepts it and appends the Android prompt; a remote upstream
+  brain rejects `android`, so the app sends `"linux"` there),
   `capabilities: ["ax.query"]` plus `["draw", "draw.visible"]` when the overlay
   permission is granted, `confirmations` only when the overlay is attached.
 - Screen: MediaProjection → RGBA → JPEG (long edge 1280, quality 70), change
@@ -143,8 +167,8 @@ spoken with the system TTS.
 
 ## Verification status
 
-- `./gradlew testDebugUnitTest`: 15 JVM tests pass — command grammar
-  (including `alarm` / `timer`), draw grammar, mapping/safety, embedded-brain
+- `./gradlew testDebugUnitTest`: 16 JVM tests pass — command grammar
+  (including all Android native commands), draw grammar, mapping/safety, embedded-brain
   URL parsing, and a full `BrainClient`
   protocol round-trip against an in-test RFC 6455 WebSocket server
   (session.create/created, commands, frames, audio, results, confirmations,
@@ -157,13 +181,19 @@ spoken with the system TTS.
   bridge + same slim dependency set, Python 3.13): `start()` → brain listening
   on `127.0.0.1` → WebSocket `session.create` (dry-run, platform linux) →
   `session.created` → `stop()` → restart on the same port. PASS.
-- NOT RUN: installing and driving the APK on a real Android device or emulator
-  (no Android device/emulator is available in this environment). Untested on
-  device: Chaquopy `Python.start` on Android, the embedded `websockets` event
-  loop, Pillow JPEG/resize, `~/.freefall` unix control socket on app storage,
-  MediaProjection consent flow, overlay touch pass-through, and accessibility
-  gestures. The first real-device run should check these.
-
+- Device test on an Honor BSN-AN00 (Android, arm64): installed the APK and
+  drove the live embedded brain (DeepSeek) over WebSocket. Verified end to end
+  — natural language → planner line → client execution → `done`:
+  `alarm 08:30 "Alarm" tomorrow` (Honor clock showed `08:30 / Alarm | 只响一次`),
+  `timer 600 "tea"` (Honor clock showed the `00:10:00 / tea` timer),
+  `volume 30`, `volume up`, `flashlight on` / `flashlight off`,
+  `brightness 60` (system setting 153/255, manual mode), `call 10086` (dialer
+  opened), `url https://example.com`, `navigate "Beijing West Railway
+  Station"`, `share "hello world"`. The SMS permission row was granted from
+  the app and `sms 10086 "hello"` failed cleanly before the grant with
+  `sms_failed: SEND_SMS permission is not granted…`; an actual SMS was NOT sent
+  during testing.
+- Unsigned debug APK — sign it with your own keystore for daily use.
 ## Known limitations
 
 - API keys are stored in the app's private (unencrypted) SharedPreferences.
@@ -176,6 +206,14 @@ spoken with the system TTS.
   `app/src/main/python/freefall`.
 - Native commands are available in the bundled brain only; with the remote
   (computer) brain the app sends `platform: "linux"` and no Android commands.
+- `sms` hands the text to `SmsManager` without a delivery report; the `ok`
+  result means the SMS was submitted, not delivered. Messages are limited to
+  1000 characters and phone numbers are validated (`[0-9+*#()\- ]`, at least
+  two digits).
+- `brightness` is written before switching to manual mode because some ROMs
+  (Honor/Huawei) restore their own slider value when the mode changes.
+- The `timer` / `alarm` system UI behaviour depends on the clock app; Honor
+  saves them silently (`EXTRA_SKIP_UI=true`).
 
 ## Layout
 

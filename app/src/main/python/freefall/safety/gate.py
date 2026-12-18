@@ -1455,7 +1455,10 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
-CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open", "alarm", "timer"}
+CHECK_VERBS = {
+    "click", "double", "drag", "type", "press", "el_press", "el_type", "open",
+    "alarm", "timer", "sms", "call", "url", "volume", "brightness", "flashlight", "navigate", "share",
+}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves

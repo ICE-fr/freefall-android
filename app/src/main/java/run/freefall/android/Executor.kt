@@ -43,7 +43,7 @@ class Executor(
         } catch (e: BadCommand) {
             return err(cmd, "bad_command: ${e.message}")
         }
-        if (line is Line.Alarm || line is Line.Timer) return native(cmd, line, sessionMode, driveConsent)
+        if (line.isNative()) return native(cmd, line, sessionMode, driveConsent)
         if (!line.postsInput()) return ok(cmd, "noop")
         val service = ax()
         Safety.checkMode(sessionMode, cmd.mode, driveConsent, service != null)?.let { return err(cmd, it) }
@@ -81,7 +81,11 @@ class Executor(
 
     // ------------------------------------------------------------ Android native commands
 
-    /** `alarm` / `timer`: Android AlarmClock intents instead of tapping the clock app. */
+    /**
+     * Android native commands: executed through Android intents / system settings
+     * instead of tapping an app (alarm, timer, sms, call, url, navigate, share,
+     * volume, brightness, flashlight).
+     */
     private fun native(cmd: WireCommand, line: Line, mode: Mode, driveConsent: Boolean): CommandResult {
         val svc = ax()
         Safety.checkMode(mode, cmd.mode, driveConsent, svc != null)?.let { return err(cmd, it) }
@@ -91,16 +95,38 @@ class Executor(
             val observed = when (line) {
                 is Line.Alarm -> svc.setAlarm(line.hour, line.minute, line.label, line.days)
                 is Line.Timer -> svc.setTimer(line.seconds, line.label)
+                is Line.Sms -> svc.sendSms(line.number, line.text)
+                is Line.Call -> svc.dial(line.number)
+                is Line.Url -> svc.openUrl(line.url)
+                is Line.Volume -> svc.setVolume(line.value)
+                is Line.Brightness -> svc.setBrightness(line.value)
+                is Line.Flashlight -> svc.setFlashlight(line.on)
+                is Line.Navigate -> svc.navigate(line.place)
+                is Line.Share -> svc.shareText(line.text)
                 else -> return err(cmd, "bad_command: not a native command")
             }
             okObserved(cmd, observed)
         } catch (e: FreefallAccessibilityService.AxFail) {
             err(cmd, if (e.message.isNullOrBlank()) e.code else "${e.code}: ${e.message}")
         } catch (e: FreefallAccessibilityService.BadOpen) {
-            err(cmd, "alarm_failed: ${e.message.orEmpty()}")
+            err(cmd, "${nativeVerb(line)}_failed: ${e.message.orEmpty()}")
         } catch (e: IllegalArgumentException) {
             err(cmd, "bad_command: ${e.message}")
         }
+    }
+
+    private fun nativeVerb(line: Line): String = when (line) {
+        is Line.Alarm -> "alarm"
+        is Line.Timer -> "timer"
+        is Line.Sms -> "sms"
+        is Line.Call -> "call"
+        is Line.Url -> "url"
+        is Line.Volume -> "volume"
+        is Line.Brightness -> "brightness"
+        is Line.Flashlight -> "flashlight"
+        is Line.Navigate -> "navigate"
+        is Line.Share -> "share"
+        else -> "native"
     }
 
     // ------------------------------------------------------------ dry run

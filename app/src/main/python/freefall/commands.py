@@ -17,6 +17,12 @@ One command per line; a line is executed as soon as its newline arrives.
     alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]
                          (Android client: set an alarm through the system clock)
     timer SECONDS ["label"]  (Android client: set a countdown timer)
+    sms NUMBER "text"    (Android client: send an SMS)
+    call NUMBER          (Android client: open the dialer with the number)
+    url URL              (Android client: open a web page)
+    volume 0-100|up|down|mute     brightness 0-100|up|down
+    flashlight on|off    navigate "place"    share "text"  (Android client:
+                         Android intents / system settings, executed natively)
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
@@ -70,6 +76,14 @@ VERBS = {
     "copy",
     "alarm",
     "timer",
+    "sms",
+    "call",
+    "url",
+    "volume",
+    "brightness",
+    "flashlight",
+    "navigate",
+    "share",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -90,7 +104,8 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy", "alarm", "timer"} | ELEMENT_VERBS
+NATIVE_VERBS = {"alarm", "timer", "sms", "call", "url", "volume", "brightness", "flashlight", "navigate", "share"}
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | NATIVE_VERBS | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
@@ -363,10 +378,37 @@ _ALARM_DAYS = re.compile(
     r"^(tomorrow|daily|weekdays|weekends|(?:mon|tue|wed|thu|fri|sat|sun)(?:,(?:mon|tue|wed|thu|fri|sat|sun))*)$"
 )
 _TIMER_MAX_S = 86_400
+_SMS_MAX_CHARS = 1_000
+_SHARE_MAX_CHARS = 2_000
+_URL_MAX_CHARS = 2_000
+_PLACE_MAX_CHARS = 300
+_NUMBER_MAX_CHARS = 40
+
+
+def _valid_number(s: str) -> bool:
+    s = s.strip()
+    return (
+        1 <= len(s) <= _NUMBER_MAX_CHARS
+        and re.fullmatch(r"[0-9+*#()\-\s]+", s) is not None
+        and sum(ch.isdigit() for ch in s) >= 2
+    )
+
+
+def _take_quoted(tail: str):
+    """`"..."rest` -> (unquoted, rest) or (None, "") when it is not quoted."""
+    if not tail or tail[0] not in "\"'":
+        return None, ""
+    q = tail[0]
+    m = re.match(rf'({re.escape(q)}(?:\\.|[^{re.escape(q)}])*{re.escape(q)})(.*)$', tail, re.S)
+    if not m:
+        return None, ""
+    return _unquote(m.group(1)), m.group(2).strip()
 
 
 def _native_line(verb, rest, raw, index, bad, quote):
-    """`alarm HH:MM ["label"] [days]` and `timer SECONDS ["label"]` (Android native intents)."""
+    """Android native commands: alarm/timer/sms/call/url/volume/brightness/
+    flashlight/navigate/share. They reach the client as `line` lines and run
+    Android intents or system settings there."""
     if verb == "alarm":
         m = re.match(r"(\d{1,2})\s*[:：]\s*(\d{2})(.*)$", rest, re.S)
         if not m:
@@ -377,8 +419,7 @@ def _native_line(verb, rest, raw, index, bad, quote):
         tail = m.group(3).strip()
         label = ""
         if tail[:1] in ("\"", "'"):
-            q = tail[0]
-            mm = re.match(rf'({re.escape(q)}(?:\\.|[^{re.escape(q)}])*{re.escape(q)})(.*)$', tail, re.S)
+            mm = re.match(rf'({re.escape(tail[0])}(?:\\.|[^{re.escape(tail[0])}])*{re.escape(tail[0])})(.*)$', tail, re.S)
             if not mm:
                 return bad("unterminated quoted string")
             label = " ".join(_unquote(mm.group(1)).split())[:MAX_LABEL_CHARS]
@@ -389,20 +430,106 @@ def _native_line(verb, rest, raw, index, bad, quote):
         line_out = f"alarm {hour:02d}:{minute:02d}" + (f" {quote(label)}" if label else "") + (f" {days}" if days else "")
         return Command("alarm", {"hour": hour, "minute": minute, "label": label, "days": days}, line_out, index,
                        source=raw if raw != line_out else None)
-    m = re.match(r"(\d+)(.*)$", rest, re.S)
-    if not m:
-        return bad("timer needs seconds, e.g. timer 600")
-    seconds = int(m.group(1))
-    if not 1 <= seconds <= _TIMER_MAX_S:
-        return bad(f"timer must be 1-{_TIMER_MAX_S} seconds")
-    tail = m.group(2).strip()
-    label = ""
-    if tail:
-        if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
-            return bad('timer takes an optional quoted label')
-        label = " ".join(_unquote(tail).split())[:MAX_LABEL_CHARS]
-    line_out = f"timer {seconds}" + (f" {quote(label)}" if label else "")
-    return Command("timer", {"seconds": seconds, "label": label}, line_out, index, source=raw if raw != line_out else None)
+    if verb == "timer":
+        m = re.match(r"(\d+)(.*)$", rest, re.S)
+        if not m:
+            return bad("timer needs seconds, e.g. timer 600")
+        seconds = int(m.group(1))
+        if not 1 <= seconds <= _TIMER_MAX_S:
+            return bad(f"timer must be 1-{_TIMER_MAX_S} seconds")
+        tail = m.group(2).strip()
+        label = ""
+        if tail:
+            if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+                return bad('timer takes an optional quoted label')
+            label = " ".join(_unquote(tail).split())[:MAX_LABEL_CHARS]
+        line_out = f"timer {seconds}" + (f" {quote(label)}" if label else "")
+        return Command("timer", {"seconds": seconds, "label": label}, line_out, index, source=raw if raw != line_out else None)
+    if verb == "sms":
+        quotes = [i for i in (rest.find('"'), rest.find("'")) if i >= 0]
+        if not quotes:
+            if re.match(r"\S+\s+\S", rest.strip()):
+                return bad('sms text must be quoted: sms 10086 "hello"')
+            return bad('sms needs a number and text: sms 10086 "hello"')
+        cut = min(quotes)
+        number, tail = rest[:cut].strip(), rest[cut:]
+        if not _valid_number(number):
+            return bad('sms needs a phone number and text: sms 10086 "hello"')
+        text, after = _take_quoted(tail)
+        if text is None:
+            return bad("unterminated quoted string")
+        if after:
+            return bad("sms takes only a number and one quoted text")
+        text = text.strip()
+        if not text or len(text) > _SMS_MAX_CHARS:
+            return bad(f"sms text must be 1-{_SMS_MAX_CHARS} characters")
+        line_out = f"sms {number} {quote(text)}"
+        return Command("sms", {"number": number, "text": text}, line_out, index, source=raw if raw != line_out else None)
+    if verb == "call":
+        number = rest.strip()
+        if not _valid_number(number):
+            return bad("call needs a phone number, e.g. call 10086")
+        return Command("call", {"number": number}, f"call {number}", index, source=raw if raw != f"call {number}" else None)
+    if verb == "url":
+        tail = rest.strip()
+        if tail[:1] in ("\"", "'"):
+            url, after = _take_quoted(tail)
+            if url is None:
+                return bad("unterminated quoted string")
+            if after:
+                return bad("url takes one address, e.g. url https://example.com")
+        else:
+            url = tail
+        if not re.match(r"(?i)^https?://\S+$", url) or len(url) > _URL_MAX_CHARS:
+            return bad("url needs an http:// or https:// address, e.g. url https://example.com")
+        line_out = f"url {url}"
+        return Command("url", {"url": url}, line_out, index, source=raw if raw != line_out else None)
+    if verb in {"volume", "brightness"}:
+        setting = rest.strip().lower()
+        choices = {"up", "down"} | ({"mute"} if verb == "volume" else set())
+        if setting not in choices:
+            if not re.fullmatch(r"\d{1,3}", setting) or not 0 <= int(setting) <= 100:
+                extra = " | mute" if verb == "volume" else ""
+                return bad(f"{verb} needs 0-100, up, down{extra}")
+            setting = str(int(setting))
+        return Command(verb, {"value": setting}, f"{verb} {setting}", index,
+                       source=raw if raw != f"{verb} {setting}" else None)
+    if verb == "flashlight":
+        word = rest.strip().lower()
+        if word not in {"on", "off"}:
+            return bad("flashlight needs on or off")
+        return Command("flashlight", {"on": word == "on"}, f"flashlight {word}", index,
+                       source=raw if raw != f"flashlight {word}" else None)
+    if verb == "navigate":
+        tail = rest.strip()
+        if tail[:1] in ("\"", "'"):
+            place, after = _take_quoted(tail)
+            if place is None:
+                return bad("unterminated quoted string")
+            if after:
+                return bad("navigate takes one quoted place")
+        else:
+            place = tail
+        place = " ".join(place.split())
+        if not place or len(place) > _PLACE_MAX_CHARS:
+            return bad('navigate needs a place: navigate "Beijing West Railway Station"')
+        line_out = f"navigate {quote(place)}"
+        return Command("navigate", {"place": place}, line_out, index, source=raw if raw != line_out else None)
+    if verb == "share":
+        tail = rest.strip()
+        if tail[:1] in ("\"", "'"):
+            text, after = _take_quoted(tail)
+            if text is None:
+                return bad("unterminated quoted string")
+            if after:
+                return bad("share takes one quoted text")
+        else:
+            text = tail
+        if not text.strip() or len(text) > _SHARE_MAX_CHARS:
+            return bad('share needs text: share "hello"')
+        line_out = f"share {quote(text)}"
+        return Command("share", {"text": text}, line_out, index, source=raw if raw != line_out else None)
+    return bad(f"unknown native command {verb}")
 
 
 def parse_line(
@@ -465,7 +592,7 @@ def parse_line(
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
 
-    if verb in {"alarm", "timer"}:
+    if verb in NATIVE_VERBS:
         return _native_line(verb, rest, raw, index, bad, quote)
 
     if verb in STRING_VERBS:
