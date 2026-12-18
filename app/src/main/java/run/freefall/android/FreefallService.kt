@@ -113,6 +113,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var restartWakeAfterTts = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var useShizukuCapture = false
+    private var useAccessibilityCapture = false
     @Volatile private var shizukuCaptureRunning = false
     private var shizukuCaptureThread: Thread? = null
     private var lastFrameW = 1
@@ -344,9 +345,13 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
         val hasCapture = data != null && resultCode == Activity.RESULT_OK
         useShizukuCapture = false
+        useAccessibilityCapture = false
         if (!hasCapture) {
             PrivilegedShell.init(applicationContext)
-            if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU && PrivilegedShell.waitForShizukuService(2000)) {
+            if (FreefallAccessibilityService.isReady()) {
+                useAccessibilityCapture = true
+                AgentBus.log("未拿到录屏授权，改用无障碍截图（Android 11+）")
+            } else if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU && PrivilegedShell.waitForShizukuService(2000)) {
                 useShizukuCapture = true
                 AgentBus.log("未拿到录屏授权，改用 Shizuku UiAutomation 截图")
             } else {
@@ -409,7 +414,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         )
         FreefallAccessibilityService.listener = this
 
-        if (!useShizukuCapture) {
+        if (!useShizukuCapture && !useAccessibilityCapture) {
             val cap = ScreenCapture(this, { c.now() }, this)
             capture = cap
             val captureOk = cap.start(resultCode, data!!, w, h)
@@ -500,6 +505,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             shizukuCaptureRunning = false
             shizukuCaptureThread = null
             useShizukuCapture = false
+            useAccessibilityCapture = false
             paused = false
             resumeContinuous = false
             resumeWake = false
@@ -554,14 +560,23 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         stopSelf()
     }
 
+    private fun fallbackScreenshot(): Bitmap? {
+        if (useAccessibilityCapture) {
+            val svc = FreefallAccessibilityService.instance ?: return null
+            return svc.captureScreenshot()
+        }
+        if (useShizukuCapture) return ShizukuUserService.screenshot()
+        return null
+    }
+
     private fun startShizukuCapture() {
-        if (!useShizukuCapture || shizukuCaptureRunning || !running) return
+        if ((!useShizukuCapture && !useAccessibilityCapture) || shizukuCaptureRunning || !running) return
         shizukuCaptureRunning = true
         shizukuCaptureThread = Thread({
             while (shizukuCaptureRunning && running && !shuttingDown) {
                 val c = client
                 if (c != null && c.session != null && !c.closed) {
-                    val bmp = ShizukuUserService.screenshot()
+                    val bmp = fallbackScreenshot()
                     if (bmp != null) {
                         try {
                             val longEdge = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
@@ -586,7 +601,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                         }
                     }
                 }
-                try { Thread.sleep(450) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                try { Thread.sleep(if (useAccessibilityCapture) 520 else 450) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
             }
         }, "freehand-shizuku-capture").apply { isDaemon = true; start() }
     }
@@ -1146,7 +1161,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         AgentBus.log("会话已建立 session=$session（$info）")
         updateNotification("已连接 · $brain")
         sendStateNow()
-        if (useShizukuCapture) startShizukuCapture()
+        if (useShizukuCapture || useAccessibilityCapture) startShizukuCapture()
         if (prefs.wakeWord && !wakeEnabled && !continuous) {
             main.postDelayed({ if (running && !wakeEnabled && !continuous) startWakeWord() }, 800)
         }
@@ -1386,8 +1401,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private fun answerAxQuery(queryId: String, app: String?) {
         val c = client ?: return
         val svc = FreefallAccessibilityService.instance
-        val fw = capture?.captureW ?: if (useShizukuCapture) lastFrameW else 0
-        val fh = capture?.captureH ?: if (useShizukuCapture) lastFrameH else 0
+        val fallbackCapture = useShizukuCapture || useAccessibilityCapture
+        val fw = capture?.captureW ?: if (fallbackCapture) lastFrameW else 0
+        val fh = capture?.captureH ?: if (fallbackCapture) lastFrameH else 0
         val elements = if (svc != null && fw > 0 && fh > 0) {
             try {
                 svc.collectElements(screenW, screenH, fw, fh)

@@ -17,8 +17,17 @@ class WakeBootReceiver : BroadcastReceiver() {
         val prefs = Prefs(context)
         if (!prefs.wakeWord) return
         PrivilegedShell.init(context.applicationContext)
-        if (!PrivilegedShell.shizukuGranted()) {
-            AgentBus.log("自动恢复：Shizuku 未授权，无法后台启动（请打开应用）")
+        val a11yEnabled = try {
+            val cn = android.content.ComponentName(context, FreefallAccessibilityService::class.java)
+            val setting = android.provider.Settings.Secure.getString(
+                context.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ).orEmpty()
+            setting.split(':').any { it.equals(cn.flattenToString(), true) || it.equals(cn.flattenToShortString(), true) }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!a11yEnabled && !PrivilegedShell.shizukuGranted()) {
+            AgentBus.log("自动恢复：无障碍/Shizuku 均不可用，无法后台启动（请打开应用）")
             return
         }
         if (FreefallService.instance != null) return

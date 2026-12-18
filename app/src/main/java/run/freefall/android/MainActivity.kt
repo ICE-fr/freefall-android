@@ -574,7 +574,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(permRow("overlay", "悬浮窗", "说话气泡 / 确认条 / 绘图（悬浮胶囊可选）", "授权") {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             })
-            addView(permRow("a11y", "无障碍服务", "读取界面、点击、输入、滚动；音量下键 ×2 停止", "去开启") {
+            addView(permRow("a11y", "无障碍服务", "读取界面、截图(Android 11+)、点击输入、音量下键×2暂停；Android 13+ 侧载需先在应用信息 ⋮ 允许受限设置", "去开启") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             })
             addView(permRow("sms", "短信", "sms 原生命令：发送短信", "授权") {
@@ -896,10 +896,11 @@ class MainActivity : Activity(), AgentBus.Listener {
         if (mode == Mode.DRIVE && !Settings.canDrawOverlays(this)) {
             AgentBus.log("提示：悬浮窗未授权，将不发送确认请求（风险操作会按拒绝处理），也不显示绘图")
         }
-        if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU &&
+        val a11yCapture = FreefallAccessibilityService.isReady()
+        val shizukuCapture = !a11yCapture && PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU &&
             PrivilegedShell.waitForShizukuService(1500)
-        ) {
-            AgentBus.log("使用 Shizuku UiAutomation 截图，跳过录屏授权")
+        if (a11yCapture || shizukuCapture) {
+            AgentBus.log(if (a11yCapture) "使用无障碍截图（Android 11+），跳过录屏授权" else "使用 Shizuku UiAutomation 截图，跳过录屏授权")
             val i = Intent(this, FreefallService::class.java)
                 .setAction(FreefallService.ACTION_START)
                 .putExtra(FreefallService.EXTRA_URL, prefs.brainUrl)

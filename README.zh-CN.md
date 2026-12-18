@@ -56,18 +56,19 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
 - **权限**：安全模式、Drive 同意、确认开关、语音播报、显示桌面悬浮胶囊、权限与保活清单（麦克风、悬浮窗、无障碍、短信、修改系统设置、通知、后台保活、自启动/后台活动、Root / Shizuku）；
 - **日志**：实时客户端/brain 日志（也写入 `files/freefall.log`）。
 
-1. 安装 APK。在 **权限** Tab 授权：麦克风、Freehand 无障碍（与 GKD 等其它无障碍服务可同时开启）、通知（可选）、悬浮窗（仅在使用气泡/确认条/绘图时需要）；要用 `sms` / `brightness` 时再授权短信 / 修改系统设置。
+1. 安装 APK。在 **权限** Tab 授权：麦克风、Freehand 无障碍（与 GKD 等其它无障碍服务可同时开启；Android 13+ 侧载安装需先在 系统设置 → 应用 → Freehand → ⋮ 允许受限设置）、通知（可选）、悬浮窗（仅在使用气泡/确认条/绘图时需要）；要用 `sms` / `brightness` 时再授权短信 / 修改系统设置。
 2. 在 **设置** 填入模型：例如 DeepSeek：`provider=deepseek:deepseek-flash`（支持视觉）、`decider=local`、`stt=deepseek:asr`、`DEEPSEEK_API_KEY=…`。保持 Brain 地址 `ws://127.0.0.1:8765/v1/session`。
 3. 回到 **运行** 点 **开始**：
-   - 已授权 Shizuku 时直接用 Shizuku UiAutomation 截图并跳过录屏授权弹窗；
-   - 否则弹出系统录屏授权，同意后启动前台服务与内置 brain。
+   - 无障碍服务已连接时直接用 AccessibilityService 的 `takeScreenshot`（Android 11+）截图，跳过录屏授权弹窗（借鉴 MuseDive）；
+   - 否则已授权 Shizuku 时用 Shizuku UiAutomation 截图；
+   - 都没有时才弹出系统录屏授权。
    - 语音唤醒默认开启（第一次会下载约 42 MB 的离线中文模型 Vosk `vosk-model-small-cn-0.22` 到应用私有目录并解压）；就绪后直接说 **「小爱同学」**（也叫「小爱小爱」「嗨小爱」）。唤醒后 TTS 说「在」，自动监听一句指令，交给 brain 处理并语音播报回复，然后回到唤醒待机。
    - 之后无需点击或按住说话；也可以关闭唤醒，使用 **按住说话**、**连续对话** 或直接打字。
 4. 语音回复与操作结果默认由系统 TTS 以中文朗读（「权限」Tab 的 **语音播报** 可关闭）；连续对话在 TTS 播放时会暂停拾音，读完自动继续；同一会话支持多轮上下文追问。
 5. 通知栏操作分开：**暂停** 停止连续对话/语音唤醒/按住说话/TTS 并丢弃待执行命令，但保留前台服务和 brain 会话；通知变为 **继续 / 停止**；**继续** 恢复暂停前的语音模式；**停止** 退出前台服务并关闭唤醒记忆。一秒内连按两次音量下键 = 暂停（急停，需要 Freehand 无障碍开启）。GKD 等其它应用若启用了无障碍，请确认 Freehand 的无障碍仍处于开启状态。
 6. **桌面悬浮胶囊默认隐藏**（桌面上没有状态/按住说/停止按钮）；需要时在「权限」Tab 勾选 **显示桌面悬浮胶囊** 即时显示。说话气泡、确认条与绘图仍使用悬浮窗权限；完全不需要可关闭悬浮窗权限（此时需确认的高风险操作按拒绝处理、绘图失效）。
 7. 屏幕识别：每帧 JPEG（长边 1280，质量 70；MediaProjection 变化时最快约 0.1s 一帧，静止 1s 心跳；或 Shizuku UiAutomation 约 450ms 一帧）发给多模态 planner，模型可用 `inspect X Y W H` 放大局部、用 `answer` 显示详细结果、`say` 朗读。支持“屏幕上是什么/读一下这段文字”等问题（需视觉模型与网络；`FLAG_SECURE` 页面无法截屏）。
-8. 输入与发送：`type` 跨所有窗口查找可编辑节点并 `ACTION_FOCUS`/`ACTION_SET_TEXT`（支持中文），失败时尝试粘贴、屏幕键盘按键、Shizuku UserService（UiAutomation `ACTION_SET_TEXT` / `KeyEvent`，支持 Unicode；中文/英文均可）或 Root 的 `input text`（仅 ASCII/数字）。点击落在输入法窗口区域时，会优先点击底层 App 的控件（例如微信“发送”按钮）或先收起输入法再点，避免误触百度输入法语音键。
+8. 输入与发送：`type` 跨所有窗口查找可编辑节点并 `ACTION_FOCUS`/`ACTION_SET_TEXT`（支持中文），失败时先尝试无障碍输入法通道 `inputMethod.currentInputConnection.commitText`（Android 13+，可输入中文/emoji，借鉴 MuseDive），再尝试粘贴、屏幕键盘按键、Shizuku UserService（UiAutomation `ACTION_SET_TEXT` / `KeyEvent`，支持 Unicode）或 Root 的 `input text`（仅 ASCII/数字）。`imeEnter` 也支持通过输入连接发送回车。点击落在输入法窗口区域时，会优先点击底层 App 的控件（例如微信“发送”按钮）或先收起输入法再点，避免误触百度输入法语音键。
 9. 后台保活（类似 GKD）：
    - 前台服务常驻通知，`stopWithTask=false` + `onTaskRemoved`，划掉最近任务仍继续；连续对话/语音唤醒开启时持有 `PARTIAL_WAKE_LOCK`；
    - 「权限」Tab 提供 **后台保活（忽略电池优化）** 与 **自启动 / 后台活动**（跳荣耀/华为应用启动管理）；在荣耀/华为上把 Freehand 设为手动管理，允许自启动、关联启动、后台活动；

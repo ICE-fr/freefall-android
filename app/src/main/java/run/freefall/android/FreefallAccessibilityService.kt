@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -22,6 +23,7 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.telephony.SmsManager
+import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -32,6 +34,7 @@ import run.freefall.android.core.KillSwitch
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -59,7 +62,12 @@ class FreefallAccessibilityService : AccessibilityService() {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val shotExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "freehand-a11y-shot").apply { isDaemon = true }
+    }
     private val stopSwitch = KillSwitch()
+    @Volatile var lastShotError: String? = null
+        private set
     private var lastPkg: String? = null
     private var lastLabel: String? = null
     private var lastPublishAt = 0L
@@ -81,8 +89,67 @@ class FreefallAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        runCatching { shotExecutor.shutdownNow() }
         listener?.onAccessibilityReadyChanged(false)
         super.onDestroy()
+    }
+
+    /** Android 11+ accessibility screenshot (no MediaProjection permission dialog needed). */
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    fun captureScreenshot(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            lastShotError = "api_level"
+            return null
+        }
+        val latch = CountDownLatch(1)
+        var out: Bitmap? = null
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, shotExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val buffer = result.hardwareBuffer
+                    try {
+                        val hw = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        if (hw != null) {
+                            out = runCatching { hw.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                            hw.recycle()
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        runCatching { buffer.close() }
+                        latch.countDown()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    lastShotError = when (errorCode) {
+                        6 -> "secure_window"
+                        3 -> "rate_limited"
+                        else -> "error_$errorCode"
+                    }
+                    latch.countDown()
+                }
+            })
+        } catch (t: Throwable) {
+            lastShotError = t.message ?: t.javaClass.simpleName
+            return null
+        }
+        if (!latch.await(2000, TimeUnit.MILLISECONDS)) {
+            lastShotError = "timeout"
+            return null
+        }
+        return out
+    }
+
+    /** Android 13+ IME input connection: commit Unicode text even when no editable AX node is exposed. */
+    private fun commitViaInputConnection(text: String): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        val conn = try { inputMethod?.currentInputConnection } catch (_: Throwable) { null } ?: return false
+        return try {
+            conn.commitText(text, 1, null)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun onInterrupt() {}
@@ -282,6 +349,10 @@ class FreefallAccessibilityService : AccessibilityService() {
         val node = waitForEditable(450)
         if (node != null) {
             if (writeNodeText(node, text, focused = true)) return true
+            if (commitViaInputConnection(text)) {
+                AgentBus.log("输入：无障碍写入失败，改用无障碍输入法通道(InputConnection)输入")
+                return true
+            }
             if (PrivilegedShell.inputText(text)) {
                 AgentBus.log("输入：无障碍写入失败，改用 ${PrivilegedShell.mode()} 的 input text")
                 return true
@@ -307,6 +378,10 @@ class FreefallAccessibilityService : AccessibilityService() {
             // Some apps open a WebView/custom editor that never exposes an
             // editable node: let the now-open keyboard receive key clicks.
             if (typeViaImeKeys(text)) return true
+        }
+        if (commitViaInputConnection(text)) {
+            AgentBus.log("输入：无障碍无节点，已通过无障碍输入法通道(InputConnection)输入")
+            return true
         }
         if (typeViaImeKeys(text)) return true
         val priv = PrivilegedShell.mode()
@@ -457,12 +532,27 @@ class FreefallAccessibilityService : AccessibilityService() {
     /** Press the IME action (Return / Done / Send) of the focused editable field. */
     fun imeEnter(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
-        val node = waitForEditable(250) ?: return false
-        return try {
-            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        } catch (_: Throwable) {
-            false
+        waitForEditable(250)?.let { node ->
+            val ok = try {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Throwable) {
+                false
+            }
+            if (ok) return true
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val conn = try { inputMethod?.currentInputConnection } catch (_: Throwable) { null }
+            if (conn != null) {
+                return try {
+                    conn.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                    conn.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        return false
     }
 
     fun deleteLastChar(): Boolean {
