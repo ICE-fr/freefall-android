@@ -36,13 +36,13 @@ object ShizukuUserService {
                     if (binder == null) return
                     service = IDeviceControl.Stub.asInterface(binder)
                     binding = false
-                    AgentBus.log("Shizuku UserService 已连接")
+                    AgentBus.log("Shizuku UserService connected")
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     service = null
                     binding = false
-                    AgentBus.log("Shizuku UserService 已断开")
+                    AgentBus.log("Shizuku UserService disconnected")
                 }
             }
             connection = conn
@@ -50,7 +50,7 @@ object ShizukuUserService {
                 Shizuku.bindUserService(a, conn)
             } catch (t: Throwable) {
                 binding = false
-                AgentBus.log("Shizuku UserService 绑定失败：${t.message ?: t.javaClass.simpleName}")
+                AgentBus.log("Shizuku UserService binding failed: ${t.message ?: t.javaClass.simpleName}")
             }
         }
     }
@@ -74,14 +74,14 @@ object ShizukuUserService {
     fun tap(x: Int, y: Int, durationMs: Int = 45): Boolean {
         val s = svc() ?: return false
         return try { s.tap(x, y, durationMs) } catch (t: Throwable) {
-            AgentBus.log("Shizuku tap 失败：${t.message ?: t.javaClass.simpleName}"); false
+            AgentBus.log("Shizuku tap failed:${t.message ?: t.javaClass.simpleName}"); false
         }
     }
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
         val s = svc() ?: return false
         return try { s.swipe(x1, y1, x2, y2, durationMs.toInt()) } catch (t: Throwable) {
-            AgentBus.log("Shizuku swipe 失败：${t.message ?: t.javaClass.simpleName}"); false
+            AgentBus.log("Shizuku swipe failed:${t.message ?: t.javaClass.simpleName}"); false
         }
     }
 
@@ -93,7 +93,7 @@ object ShizukuUserService {
     fun inputText(text: String, clear: Boolean = false): Boolean {
         val s = svc() ?: return false
         return try { s.inputText(text, clear) } catch (t: Throwable) {
-            AgentBus.log("Shizuku inputText 失败：${t.message ?: t.javaClass.simpleName}"); false
+            AgentBus.log("Shizuku inputText failed:${t.message ?: t.javaClass.simpleName}"); false
         }
     }
 

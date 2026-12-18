@@ -14,12 +14,15 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- alarm / timer native commands: AlarmClock.ACTION_SET_ALARM / ACTION_SET_TIMER -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
-    <!-- sms native command (runtime permission requested in the 权限 page) -->
+    <!-- sms native command (runtime permission requested in the Permissions page) -->
     <uses-permission android:name="android.permission.SEND_SMS" />
-    <!-- brightness native command (special access granted on the 权限 page) -->
+    <!-- brightness native command (special access granted on the Permissions page) -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -81,7 +84,7 @@
         <service
             android:name=".FreehandTileService"
             android:exported="true"
-            android:label="Freehand 语音"
+            android:label="Freehand Voice"
             android:icon="@drawable/ic_stat"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

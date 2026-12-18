@@ -324,7 +324,7 @@ class BrainClient(
                 closed = true
                 closing = true
                 runCatching { ws?.close(1008, "owner proof mismatch") }
-                listener.onFailure("brain 未通过 owner 校验（不是本应用启动的 brain，或 token 不一致）")
+                listener.onFailure("Brain ownership check failed. Restart the embedded brain from Freehand.")
                 return
             }
             verified = true

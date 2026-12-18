@@ -137,7 +137,7 @@ def _run(opts: dict) -> None:
             provider=opts.get("provider") or None,
             decider=opts.get("decider") or None,
             stt=opts.get("stt") or None,
-            stt_language=opts.get("stt_language") or None,
+            stt_language=opts.get("stt_language") or os.environ.get("FREEFALL_STT_LANGUAGE", "en"),
             config=None,
             app_provider=None,
             runs_dir=None,

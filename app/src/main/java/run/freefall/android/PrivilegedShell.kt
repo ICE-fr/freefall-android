@@ -67,16 +67,16 @@ object PrivilegedShell {
     }
 
     fun statusText(context: Context? = null): String = when (mode(true)) {
-        Mode.ROOT -> "Root（su）可用"
-        Mode.SHIZUKU -> if (ShizukuUserService.ready) "Shizuku 已授权（UserService 已连接）" else "Shizuku 已授权（UserService 连接中）"
-        Mode.NONE -> if (shizukuAlive()) "Shizuku 运行中（未授权）" else "未检测到 Root / Shizuku"
+        Mode.ROOT -> "Root access (su) available"
+        Mode.SHIZUKU -> if (ShizukuUserService.ready) "Shizuku authorized (user service connected)" else "Shizuku authorized (connecting to user service)"
+        Mode.NONE -> if (shizukuAlive()) "Shizuku is running. Permission is needed." else "Root and Shizuku unavailable"
     }
 
     fun exec(cmd: String, timeoutMs: Long = 6000): String? {
         if (mode() != Mode.ROOT) return null
         val (ok, out) = execProcess(arrayOf("su", "-c", cmd), timeoutMs)
         if (!ok) {
-            AgentBus.log("特权命令失败（ROOT）：${cmd.take(60)} → ${out.take(140).replace("\n", " ")}")
+            AgentBus.log("Root command failed: ${cmd.take(60)} → ${out.take(140).replace("\n", " ")}")
             return null
         }
         return out
@@ -205,7 +205,7 @@ object PrivilegedShell {
         if (text.isEmpty() || text.any { it.code !in 33..126 }) return false
         val nodes = dumpUi()
         if (nodes == null) {
-            AgentBus.log("输入（特权）：uiautomator dump 失败")
+            AgentBus.log("Privileged input: uiautomator dump failed")
             return false
         }
         fun editable(n: UiNode): Boolean {
@@ -229,7 +229,7 @@ object PrivilegedShell {
                     n.id.lowercase().contains("input"))
             }
             if (focusedEditor == null) {
-                AgentBus.log("输入（特权）：uiautomator 节点=${nodes.size} 未找到 EditText 或聚焦编辑器")
+                AgentBus.log("Privileged input: uiautomator nodes=${nodes.size}. No EditText or focused editor found.")
                 return false
             }
             val cx = (focusedEditor.bounds[0] + focusedEditor.bounds[2]) / 2

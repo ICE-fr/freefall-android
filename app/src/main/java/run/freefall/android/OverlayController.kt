@@ -118,7 +118,7 @@ class OverlayController(
             attached = true
             true
         } catch (e: Throwable) {
-            AgentBus.log("悬浮窗创建失败：${e.message}")
+            AgentBus.log("Could not create the overlay: ${e.message}")
             detach()
             false
         }
@@ -217,7 +217,7 @@ class OverlayController(
             addView(labelTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
         val mic = TextView(context).apply {
-            text = "按住说"
+            text = "Hold to talk"
             setTextColor(Color.WHITE)
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
@@ -405,7 +405,7 @@ class OverlayController(
                 setPadding(dp(18f).toInt(), dp(14f).toInt(), dp(18f).toInt(), dp(14f).toInt())
             }
             val title = TextView(context).apply {
-                text = "需要你确认"
+                text = "Confirmation required"
                 setTextColor(Color.parseColor(CONFIRM_COLOR))
                 textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
@@ -425,7 +425,7 @@ class OverlayController(
                 gravity = Gravity.END
             }
             val cancel = TextView(context).apply {
-                text = "取消"
+                text = "Cancel"
                 setTextColor(TEXT)
                 textSize = 14f
                 setTypeface(typeface, Typeface.BOLD)
@@ -434,7 +434,7 @@ class OverlayController(
                 setOnClickListener { resolveConfirm(false) }
             }
             val now = TextView(context).apply {
-                text = "现在执行"
+                text = "Run now"
                 setTextColor(Color.WHITE)
                 textSize = 14f
                 setTypeface(typeface, Typeface.BOLD)
@@ -480,7 +480,7 @@ class OverlayController(
                 return
             }
             val secs = (left + 999) / 1000
-            confirmCount?.text = String.format(Locale.US, "%d 秒后自动取消（超时视为拒绝）", secs)
+            confirmCount?.text = String.format(Locale.US, "Automatically denied in %d seconds", secs)
             main.postDelayed(this, 200)
         }
     }

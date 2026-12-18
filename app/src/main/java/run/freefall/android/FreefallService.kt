@@ -129,12 +129,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private val wakeStartTimeout = Runnable {
         if (pendingWakeListen) {
             pendingWakeListen = false
+            currentUtteranceId = null
+            ttsSpeaking = false
+            runCatching { tts?.stop() }
             beginWakeListen()
         }
     }
     private val continuousWatchdog = Runnable {
         if (continuous && continuousBusy) {
-            AgentBus.log("连续对话：等待回复超时，继续监听")
+            AgentBus.log("Continuous conversation: reply timed out. Listening again.")
             continuousTurnDone()
         }
     }
@@ -149,11 +152,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     private fun ttsEnded(id: String?) {
-        if (id == null || id != currentUtteranceId) return
-        ttsSpeaking = false
-        synchronized(gate) { gate.reset() }
+        if (id == null) return
         main.post {
+            if (id != currentUtteranceId) return@post
+            currentUtteranceId = null
+            ttsSpeaking = false
+            synchronized(gate) { gate.reset() }
             if (pendingWakeListen) {
+                main.removeCallbacks(wakeStartTimeout)
                 pendingWakeListen = false
                 beginWakeListen()
             } else if (restartWakeAfterTts) {
@@ -166,77 +172,46 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     private fun onTtsInit(status: Int) {
-        ttsReady = status == TextToSpeech.SUCCESS
-        if (!ttsReady) {
-            AgentBus.log("TTS 初始化失败（$status）")
+        val engine = tts ?: return
+        ttsReady = false
+        if (status != TextToSpeech.SUCCESS) {
+            AgentBus.log("Text-to-speech initialization failed ($status)")
             return
         }
-        val t = tts ?: return
         runCatching {
-            t.setAudioAttributes(
+            engine.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            t.setSpeechRate(1.0f)
-            val zh = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINA, Locale.CHINESE)
-                .firstOrNull { t.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
-            if (zh != null) t.language = zh
-            AgentBus.log("TTS 就绪：${t.defaultEngine ?: "默认引擎"}，语言 ${t.language.toLanguageTag()}")
+            val voice = engine.voices.orEmpty()
+                .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired &&
+                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }
+                .sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale == Locale.US }
+                    .thenByDescending { it.quality }.thenBy { it.latency })
+                .firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS }
+            if (voice == null || engine.setOnUtteranceProgressListener(ttsListener) != TextToSpeech.SUCCESS) {
+                AgentBus.log("Install an offline English voice in Android text-to-speech settings to hear replies.")
+                return
+            }
+            engine.setSpeechRate(1.0f)
+            ttsReady = true
+            AgentBus.log("Text-to-speech ready (${voice.locale.toLanguageTag()})")
+        }.onFailure {
+            AgentBus.log("Could not configure English text-to-speech: ${it.javaClass.simpleName}")
         }
     }
 
-    /** Brain runtime strings are English; speak the known ones in Chinese (小爱同学式). */
-    private fun localizeSpeech(raw: String): String {
-        val s = raw.trim()
-        Regex("^Stopped after (\\d+) turns? without finishing$").find(s)?.let {
-            return "尝试了${it.groupValues[1]}轮仍未完成，已停止"
-        }
-        return when {
-            s == "Task stopped: command failed or denied" -> "操作失败或被拒绝，任务已停止"
-            s == "Task stopped: stopped" || s == "Task stopped" -> "任务已停止"
-            s == "command failed or denied" -> "操作失败或被拒绝"
-            s.startsWith("Task stopped: ") -> "任务已停止：" + localizeSpeech(s.removePrefix("Task stopped: "))
-            s.startsWith("Task exceeded its time limit") -> "任务超时，已停止"
-            s.startsWith("Stopped: the same actions kept repeating") -> "相同操作反复执行没有进展，已停止"
-            s.startsWith("Stopped: every planned line was refused") -> "连续多轮操作都被拒绝，没有执行任何操作，已停止"
-            s.contains("同一位置连续点击") -> "同一位置连续点击多轮仍未完成，已停止"
-            s.startsWith("Task ended without verification") -> "任务结束，但未能确认结果"
-            s.startsWith("Task failed") -> "任务失败" + if (s.contains(":")) "，请查看日志" else ""
-            s.startsWith("Model call failed") -> "模型调用失败，请检查网络或设置"
-            s.contains("No key for") && s.contains("speech") -> "缺少语音识别密钥，请在设置里填写"
-            s.contains("permission is not granted") -> "缺少权限，请到权限页授权"
-            s.matches(Regex("^“.*” did not run: .*")) -> {
-                val reason = s.substringAfter("did not run:").trim()
-                "操作未能执行：" + when {
-                    reason.contains("no app or folder") -> "没有找到对应的应用"
-                    reason.contains("only HTTP") -> "只支持网页链接或邮箱地址"
-                    reason.contains("check the link") -> "请检查链接或邮箱地址"
-                    reason.contains("screen changed") -> "屏幕内容已变化，请重试"
-                    reason.contains("safety gate") -> "被安全策略拦截"
-                    reason.contains("mode") || reason.contains("guide") -> "当前模式不允许执行"
-                    else -> "操作失败或被拒绝"
-                }
-            }
-            s.startsWith("instant:") -> when {
-                s.contains("(ok)") -> "操作已完成"
-                else -> "操作未能执行"
-            }
-            else -> s
-        }
-    }
-
-    /** Speaks a reply, operation result or error through the system TTS (assistant-style voice). */
     private fun speakOut(text: String, kind: String) {
-        val t = localizeSpeech(text)
+        val t = text.trim()
         if (t.isEmpty() || !speakReplies || !ttsReady) return
         // A failed task emits both an error and a task outcome with the same text.
         val now = SystemClock.elapsedRealtime()
         if (t == lastSpokenText && now - lastSpokenAt < 1500) return
         lastSpokenText = t
         lastSpokenAt = now
-        AgentBus.log("朗读（$kind）：${t.take(120)}")
+        AgentBus.log("Speaking ($kind): ${t.take(120)}")
         // Keep the continuous mic gate closed while TTS plays, or the mic
         // would hear the reply and send it back as a new request.
         ttsSpeaking = true
@@ -245,8 +220,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             currentUtteranceId = id
             val ok = runCatching { tts?.speak(t.take(600), TextToSpeech.QUEUE_FLUSH, null, id) }.getOrNull()
             if (ok != TextToSpeech.SUCCESS) {
-                ttsSpeaking = false
-                AgentBus.log("TTS 播放失败（$ok）")
+                AgentBus.log("Text-to-speech playback failed ($ok)")
+                ttsEnded(id)
             }
             refreshLabel()
         }
@@ -285,7 +260,6 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         PrivilegedShell.init(applicationContext)
         prefs = Prefs(this)
         tts = TextToSpeech(this) { status -> main.post { onTtsInit(status) } }
-        runCatching { tts?.setOnUtteranceProgressListener(ttsListener) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -295,7 +269,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             ACTION_STOP -> {
                 prefs.wakeWord = false
                 pauseAgentStateReset()
-                shutdown("已停止")
+                shutdown("Stopped")
                 stopSelf()
             }
             ACTION_PAUSE -> pauseAgent()
@@ -334,7 +308,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         // Android 14 requires the mediaProjection FGS type to be live before
         // getMediaProjection(); do this first, before anything else can fail.
         createChannel()
-        val notif = buildNotification("正在连接…")
+        val notif = buildNotification("Connecting…")
         val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -344,7 +318,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         try {
             startForeground(NOTIF_ID, notif, types)
         } catch (t: Throwable) {
-            AgentBus.log("无法在后台启动前台服务：${t.message ?: t.javaClass.simpleName}")
+            AgentBus.log("Android blocked starting the foreground service in the background: ${t.message ?: t.javaClass.simpleName}")
             stopSelf()
             return
         }
@@ -356,12 +330,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             PrivilegedShell.init(applicationContext)
             if (FreefallAccessibilityService.isReady()) {
                 useAccessibilityCapture = true
-                AgentBus.log("未拿到录屏授权，改用无障碍截图（Android 11+）")
+                AgentBus.log("Screen recording unavailable. Using accessibility screenshots (Android 11+).")
             } else if (PrivilegedShell.mode() == PrivilegedShell.Mode.SHIZUKU && PrivilegedShell.waitForShizukuService(2000)) {
                 useShizukuCapture = true
-                AgentBus.log("未拿到录屏授权，改用 Shizuku UiAutomation 截图")
+                AgentBus.log("Screen recording unavailable. Using Shizuku UiAutomation screenshots.")
             } else {
-                failAndStop("没有拿到录屏授权")
+                failAndStop("Screen recording permission is required")
                 return
             }
         }
@@ -416,7 +390,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         recorder = VoiceRecorder(
             context = this,
             onChunk = { chunk -> onMicChunk(chunk, c) },
-            onError = { msg -> AgentBus.log("麦克风：$msg") },
+            onError = { msg -> AgentBus.log("Microphone: $msg") },
         )
         FreefallAccessibilityService.listener = this
 
@@ -425,7 +399,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             capture = cap
             val captureOk = cap.start(resultCode, data!!, w, h)
             if (!captureOk) {
-                if (!shuttingDown) failAndStop("无法开始录屏")
+                if (!shuttingDown) failAndStop("Could not start screen recording")
                 return
             }
         } else {
@@ -433,7 +407,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
 
         running = true
-        Thread { AgentBus.log("高级输入：${PrivilegedShell.statusText(this)}") }.apply { isDaemon = true; start() }
+        Thread { AgentBus.log("Advanced input: ${PrivilegedShell.statusText(this)}") }.apply { isDaemon = true; start() }
         AgentBus.update {
             AgentBus.State(running = true, label = "Idle", detail = null, session = null, info = null, error = null)
         }
@@ -441,12 +415,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             // The brain only grants Drive mode / confirmations off to the app
             // that started it, proved by HMAC over a fresh nonce with this token.
             val ownerToken = Owner.randomHex()
-            AgentBus.log("启动内置 brain（127.0.0.1:${ep.port}，provider=${prefs.provider}，decider=${prefs.decider}）…")
-            updateNotification("正在启动内置 brain…")
+            AgentBus.log("Starting the embedded brain (127.0.0.1:${ep.port}, provider=${prefs.provider}, decider=${prefs.decider})…")
+            updateNotification("Starting the embedded brain…")
             try {
                 EmbeddedBrain.ensureStarted(this)
             } catch (e: Throwable) {
-                failAndStop("内置 brain 初始化失败：${e.message ?: e.javaClass.simpleName}")
+                failAndStop("Could not initialize the embedded brain: ${e.message ?: e.javaClass.simpleName}")
                 return
             }
             EmbeddedBrain.start(
@@ -464,21 +438,21 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     main.post {
                         if (!running || shuttingDown || client !== c) return@post
                         if (ok) {
-                            AgentBus.log("内置 brain 已就绪，连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
-                            updateNotification("正在连接 $url")
+                            AgentBus.log("Embedded brain ready. Connecting to $url (mode ${mode.wire}, capabilities ${caps.joinToString(",")})")
+                            updateNotification("Connecting to $url")
                             c.connect(mode, consent, confirmations = attached && prefs.confirmations, ownerToken = ownerToken)
                         } else {
-                            failAndStop("内置 brain 启动失败：${err ?: "未知错误"}")
+                            failAndStop("Could not start the embedded brain: ${err ?: "unknown error"}")
                         }
                     }
                 },
             )
         } else {
             if (prefs.embeddedBrain) {
-                AgentBus.log("Brain 地址不是本机回环（127.0.0.1/localhost），跳过内置 brain，直接连接 $url")
+                AgentBus.log("Using the remote brain at $url because the address is outside loopback.")
             }
-            AgentBus.log("连接 $url（模式 ${mode.wire}，能力 ${caps.joinToString(",")}）")
-            updateNotification("正在连接 $url")
+            AgentBus.log("Connecting to $url (mode ${mode.wire}, capabilities ${caps.joinToString(",")})")
+            updateNotification("Connecting to $url")
             c.connect(mode, consent, confirmations = attached && prefs.confirmations)
         }
     }
@@ -624,7 +598,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (t.isEmpty()) return
         val c = client
         if (!running || c == null || c.session == null || c.closed) {
-            AgentBus.log("尚未连接到 brain，无法发送")
+            AgentBus.log("Connect to the brain before sending a request.")
             return
         }
         clearPause()
@@ -651,7 +625,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     /** Pauses listening/wake/TTS but keeps the brain session and service alive. */
-    fun pauseAgent(detail: String = "已暂停，可在通知中继续或停止") {
+    fun pauseAgent(detail: String = "Paused. Resume or stop from the notification.") {
         if (!running || paused) return
         paused = true
         resumeContinuous = continuous
@@ -684,7 +658,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         brainDetail = detail
         updateWakeLock()
         refreshLabel()
-        AgentBus.log(if (detail.contains("音量下键")) "已暂停：音量下键连按两次（可在通知中继续）" else "已暂停（可在通知中继续或停止）")
+        AgentBus.log(if (detail.contains("Volume Down")) "Paused with double Volume Down. Resume from the notification." else "Paused. Resume or stop from the notification.")
     }
 
     /** Resumes the voice mode that was active before pause. */
@@ -700,7 +674,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         brainDetail = null
         updateWakeLock()
         refreshLabel()
-        AgentBus.log("已继续")
+        AgentBus.log("Resumed")
         if (wasContinuous) {
             startContinuousInternal(oneShot = false)
         } else if (wasWake) {
@@ -729,19 +703,19 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the task away must not stop the foreground agent/wake word.
-        if (running) AgentBus.log("应用已从最近任务移除，后台继续运行")
+        if (running) AgentBus.log("Freehand is still running in the background.")
         super.onTaskRemoved(rootIntent)
     }
 
     fun startTalk() {
         if (!running) {
-            AgentBus.log("请先在 Freefall 中启动代理")
+            AgentBus.log("Start the agent in Freehand first.")
             return
         }
         clearPause()
         if (wakeEnabled) stopWakeWord()
         if (continuous) {
-            AgentBus.log("连续对话中，直接说话即可（先关闭连续对话再用按住说话）")
+            AgentBus.log("Speak normally in continuous conversation. Turn it off to use push-to-talk.")
             return
         }
         val rec = recorder ?: return
@@ -767,7 +741,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         overlay?.setMicActive(false)
         if (rec.chunksSent == 0) {
             // Don't make the brain answer audio_empty for a tap with no recording.
-            AgentBus.log("按住时间太短，没录到声音（请按住约半秒再说）")
+            AgentBus.log("No audio captured. Hold the button while speaking.")
             refreshLabel()
             return
         }
@@ -785,19 +759,19 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     private fun startContinuousInternal(oneShot: Boolean) {
         if (!running) {
-            AgentBus.log("请先在 Freefall 中启动代理")
+            AgentBus.log("Start the agent in Freehand first.")
             return
         }
         val c = client
         if (c == null || c.session == null || c.closed) {
-            AgentBus.log("尚未连接到 brain，无法开启连续对话")
+            AgentBus.log("Connect to the brain before starting continuous conversation.")
             if (oneShot) armWakeEngine()
             return
         }
         val rec = recorder ?: return
         if (continuous) return
         if (rec.active) {
-            AgentBus.log("正在按住说话，松开后再开启连续对话")
+            AgentBus.log("Release push-to-talk before starting continuous conversation.")
             if (oneShot) armWakeEngine()
             return
         }
@@ -819,19 +793,19 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         brainLabel = "Listening"
         brainDetail = null
         refreshLabel()
-        AgentBus.log(if (oneShot) "语音唤醒：在，请说" else "连续对话已开启：直接说话，停顿后自动发送")
+        AgentBus.log(if (oneShot) "Wake word heard. Listening for your request." else "Continuous conversation is on. Your request sends after a pause.")
     }
 
     fun startWakeWord() {
         if (!running) {
-            AgentBus.log("请先在 Freefall 中启动代理")
+            AgentBus.log("Start the agent in Freehand first.")
             return
         }
         clearPause()
         if (continuous) stopContinuous()
         val rec = recorder
         if (rec?.active == true) {
-            AgentBus.log("正在按住说话，松开后再开启语音唤醒")
+            AgentBus.log("Release push-to-talk before enabling the wake word.")
             return
         }
         if (wakeEnabled) return
@@ -843,7 +817,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         prefs.wakeWord = true
         updateWakeLock()
         refreshLabel()
-        AgentBus.log("语音唤醒已开启（唤醒词：小爱同学），正在准备离线中文模型…")
+        AgentBus.log("Preparing the offline English wake model for Hey Freehand…")
         armWakeEngine()
     }
 
@@ -860,28 +834,29 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         updateWakeLock()
         if (!continuous) overlay?.setMicActive(false)
         refreshLabel()
-        AgentBus.log("语音唤醒已关闭")
+        AgentBus.log("Wake word is off")
     }
 
     private fun armWakeEngine() {
         if (!wakeEnabled || !running || stopped || continuous || wakeEngine?.active == true) return
-        val eng = WakeWordEngine(
+        lateinit var eng: WakeWordEngine
+        eng = WakeWordEngine(
             context = applicationContext,
             onReady = {
                 main.post {
-                    if (wakeEnabled) {
-                        AgentBus.log("语音唤醒已就绪：直接说「小爱同学」")
+                    if (wakeEnabled && wakeEngine === eng) {
+                        AgentBus.log("Wake word ready. Say Hey Freehand.")
                         refreshLabel()
                     }
                 }
             },
-            onWake = { phrase -> main.post { onWakeWord(phrase) } },
+            onWake = { phrase -> main.post { if (wakeEngine === eng) onWakeWord(phrase) } },
             onError = { msg ->
                 main.post {
-                    if (wakeEnabled) {
-                        AgentBus.log("语音唤醒失败：$msg")
+                    if (wakeEnabled && wakeEngine === eng) {
+                        AgentBus.log("Wake word failed: $msg")
                         stopWakeWord()
-                        AgentBus.update { it.copy(error = "语音唤醒失败：$msg") }
+                        AgentBus.update { it.copy(error = "Wake word failed: $msg") }
                     }
                 }
             },
@@ -894,14 +869,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     private fun onWakeWord(phrase: String) {
         if (!wakeEnabled || !running) return
-        AgentBus.log("语音唤醒：听到「$phrase」")
+        AgentBus.log("Wake phrase recognized: $phrase")
         wakeEngine?.stop()
         wakeEngine = null
         pendingWakeListen = true
         if (speakReplies && ttsReady) {
-            speakOut("在", "唤醒")
+            speakOut("I’m listening.", "wake word")
             main.removeCallbacks(wakeStartTimeout)
-            main.postDelayed(wakeStartTimeout, 1500)
+            main.postDelayed(wakeStartTimeout, 3000)
         } else {
             pendingWakeListen = false
             beginWakeListen()
@@ -929,7 +904,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         brainLabel = "Idle"
         brainDetail = null
         refreshLabel()
-        AgentBus.log("连续对话已关闭")
+        AgentBus.log("Continuous conversation is off")
     }
 
     private fun onMicChunk(chunk: ByteArray, c: BrainClient) {
@@ -967,7 +942,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             if (started) main.post { overlay?.setMicActive(true); refreshLabel() }
             return
         }
-        AgentBus.log("连续对话：说完了，发送 ${"%.1f".format(Locale.US, sent.sumOf { it.size } / 48000.0)} 秒语音")
+        AgentBus.log("Sending ${"%.1f".format(Locale.US, sent.sumOf { it.size } / 48000.0)} seconds of speech")
         main.post {
             armContinuousWatchdog()
             refreshLabel()
@@ -1016,7 +991,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
         if (paused) return
         dropPending("escape", "bad_command: interrupted by the user")
-        pauseAgent("已暂停（音量下键 ×2）")
+        pauseAgent("Paused (double Volume Down)")
     }
 
     fun updateDriveConsent(consent: Boolean) {
@@ -1062,7 +1037,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
         override fun onConfirmReply(confirmId: String, approved: Boolean) {
             client?.sendConfirmReply(confirmId, approved)
-            AgentBus.log(if (approved) "已确认执行" else "已取消")
+            AgentBus.log(if (approved) "Confirmed" else "Canceled")
         }
     }
 
@@ -1127,11 +1102,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             if (pkg in prefs.blockedApps) {
                 if (blockedNoticePkg != pkg) {
                     blockedNoticePkg = pkg
-                    AgentBus.log("隐私黑名单：$app（$pkg）在前台，暂停发送屏幕并拒绝操作")
+                    AgentBus.log("Privacy blocklist: $app ($pkg) is in front. Screen sharing and actions are paused.")
                 }
             } else if (blockedNoticePkg != null) {
                 blockedNoticePkg = null
-                AgentBus.log("隐私黑名单：已离开受限应用，恢复发送屏幕")
+                AgentBus.log("Privacy blocklist: left the blocked app. Screen sharing resumed.")
             }
             scheduleState()
         }
@@ -1142,7 +1117,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     override fun onAccessibilityReadyChanged(ready: Boolean) {
-        AgentBus.log(if (ready) "无障碍服务已连接" else "无障碍服务已断开")
+        AgentBus.log(if (ready) "Accessibility service connected" else "Accessibility service disconnected")
     }
 
     override fun onGestureState(active: Boolean) {
@@ -1154,7 +1129,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     // ------------------------------------------------------------ brain listener
 
     override fun onOpen() {
-        AgentBus.log("WebSocket 已连接，发送 session.create…")
+        AgentBus.log("WebSocket connected. Starting the session…")
     }
 
     override fun onSessionCreated(
@@ -1170,11 +1145,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             provider?.let { append(" · provider=").append(it) }
             decider?.let { append(" · decider=").append(it) }
             stt?.let { append(" · stt=").append(it) }
-            if (voiceLocal) append(" · 本地语音识别")
+            if (voiceLocal) append(" · On-device speech recognition")
         }
         AgentBus.update { it.copy(running = true, session = session, info = info, error = null) }
-        AgentBus.log("会话已建立 session=$session（$info）")
-        updateNotification("已连接 · $brain")
+        AgentBus.log("Started session $session ($info)")
+        updateNotification("Connected · $brain")
         sendStateNow()
         if (useShizukuCapture || useAccessibilityCapture) startShizukuCapture()
         if (prefs.wakeWord && !wakeEnabled && !continuous) {
@@ -1204,14 +1179,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     override fun onSay(text: String) {
         if (text.isBlank()) return
         overlay?.say(text)
-        AgentBus.log("说：$text")
+        AgentBus.log("Reply: $text")
         saidInTask = true
-        speakOut(text, "回复")
+        speakOut(text, "reply")
     }
 
     override fun onTask(taskId: String, state: String, title: String, notes: List<String>) {
         val note = notes.lastOrNull()?.takeIf { it.isNotBlank() }
-        AgentBus.log("任务 ${taskId.ifEmpty { "-" }} [$state] $title${note?.let { " — ${it.take(160)}" } ?: ""}")
+        AgentBus.log("Task ${taskId.ifEmpty { "-" }} [$state] $title${note?.let { " — ${it.take(160)}" } ?: ""}")
         when (state) {
             "active", "queued" -> {
                 if (taskId.isNotEmpty() && taskId != activeTaskId) {
@@ -1230,7 +1205,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                 // Speak the outcome unless the brain already gave a say reply for this task.
                 if (taskId != lastResultTaskId) {
                     lastResultTaskId = taskId
-                    if (!saidInTask && !spokeErrorInTask) note?.let { speakOut(it, "结果") }
+                    if (!saidInTask && !spokeErrorInTask) note?.let { speakOut(it, "result") }
                     saidInTask = false
                     notifyTaskFinished(state, note ?: title)
                 }
@@ -1251,7 +1226,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     override fun onConfirmRequest(confirmId: String, summary: String, countdownS: Double) {
-        AgentBus.log("请求确认：$summary")
+        AgentBus.log("Confirmation requested: $summary")
         val ov = overlay
         if (ov != null && ov.isAttached) {
             ov.showConfirm(confirmId, summary, countdownS)
@@ -1268,7 +1243,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             risk?.let { add("risk=" + String.format(Locale.US, "%.2f", it)) }
             if (withdrawn) add("withdrawn")
         }
-        AgentBus.log("安全检查 ${bits.joinToString(" ")}")
+        AgentBus.log("Safety check ${bits.joinToString(" ")}")
     }
 
     override fun onAxQuery(queryId: String?, app: String?) {
@@ -1277,7 +1252,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     override fun onError(code: String, message: String) {
-        AgentBus.log("brain 错误 [$code] $message")
+        AgentBus.log("Brain error [$code] $message")
         if (code != "speech_fallback") {
             AgentBus.update { it.copy(error = "$code: $message") }
         }
@@ -1291,7 +1266,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             )
         if (!quiet) {
             spokeErrorInTask = true
-            speakOut(message, "错误")
+            speakOut(message, "error")
         }
         // No speech / transcription failures never start a task, so resume listening here.
         if (code in setOf("audio", "audio_busy", "audio_empty", "speech_fallback")) {
@@ -1306,14 +1281,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     override fun onClosed(reason: String?) {
         if (shuttingDown) return
-        AgentBus.log("连接已关闭${reason?.let { "：$it" } ?: ""}")
-        main.post { failAndStop("连接已关闭${reason?.let { "：$it" } ?: ""}") }
+        AgentBus.log("Connection closed${reason?.let { ":$it" } ?: ""}")
+        main.post { failAndStop("Connection closed${reason?.let { ":$it" } ?: ""}") }
     }
 
     override fun onFailure(error: String) {
         if (shuttingDown) return
-        AgentBus.log("连接失败：$error")
-        main.post { failAndStop("连接失败：$error") }
+        AgentBus.log("Connection failed: $error")
+        main.post { failAndStop("Connection failed: $error") }
     }
 
     // ------------------------------------------------------------ command queue
@@ -1358,7 +1333,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             }
             val result = runCommand(next)
             AgentBus.log(
-                "命令 ${next.line.take(160)} → " +
+                "Command ${next.line.take(160)} → " +
                     if (result.ok) "ok ${result.observed?.toString()?.take(120).orEmpty()}" else "FAILED ${result.error.orEmpty()}",
             )
             c.sendResults(listOf(result))
@@ -1454,13 +1429,13 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     override fun onCaptureStopped(reason: String) {
         if (!running || shuttingDown) return
-        main.post { failAndStop("录屏已停止：$reason") }
+        main.post { failAndStop("Screen recording stopped: $reason") }
     }
 
     override fun onCaptureError(message: String) {
         if (shuttingDown) return
-        AgentBus.log("录屏错误：$message")
-        if (running) main.post { failAndStop("录屏错误：$message") }
+        AgentBus.log("Screen recording error: $message")
+        if (running) main.post { failAndStop("Screen recording error: $message") }
     }
 
     // ------------------------------------------------------------ notification
@@ -1468,14 +1443,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "Freehand 代理", NotificationManager.IMPORTANCE_LOW)
-            ch.description = "屏幕/语音代理运行状态"
+            val ch = NotificationChannel(CHANNEL, "Freehand agent", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "Screen and voice agent status"
             ch.setShowBadge(false)
             nm.createNotificationChannel(ch)
         }
         if (nm.getNotificationChannel(CHANNEL_RESULT) == null) {
-            val ch = NotificationChannel(CHANNEL_RESULT, "Freehand 结果通知", NotificationManager.IMPORTANCE_DEFAULT)
-            ch.description = "后台任务完成/停止时的结果提示"
+            val ch = NotificationChannel(CHANNEL_RESULT, "Freehand results", NotificationManager.IMPORTANCE_DEFAULT)
+            ch.description = "Results for tasks that finish in the background"
             ch.setSound(null, null)
             ch.setShowBadge(false)
             nm.createNotificationChannel(ch)
@@ -1493,7 +1468,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                 )
                 val n = Notification.Builder(this, CHANNEL_RESULT)
                     .setSmallIcon(R.drawable.ic_stat)
-                    .setContentTitle(if (ok) "Freehand · 已完成" else "Freehand · 已停止")
+                    .setContentTitle(if (ok) "Freehand · Completed" else "Freehand · Stopped")
                     .setContentText(text.take(160))
                     .setStyle(Notification.BigTextStyle().bigText(text.take(600)))
                     .setAutoCancel(true)
@@ -1536,11 +1511,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (paused) {
-            builder.addAction(Notification.Action.Builder(icon, "继续", servicePi(2, ACTION_RESUME)).build())
+            builder.addAction(Notification.Action.Builder(icon, "Resume", servicePi(2, ACTION_RESUME)).build())
         } else {
-            builder.addAction(Notification.Action.Builder(icon, "暂停", servicePi(1, ACTION_PAUSE)).build())
+            builder.addAction(Notification.Action.Builder(icon, "Pause", servicePi(1, ACTION_PAUSE)).build())
         }
-        builder.addAction(Notification.Action.Builder(icon, "停止", servicePi(3, ACTION_STOP)).build())
+        builder.addAction(Notification.Action.Builder(icon, "Stop", servicePi(3, ACTION_STOP)).build())
         return builder.build()
     }
 

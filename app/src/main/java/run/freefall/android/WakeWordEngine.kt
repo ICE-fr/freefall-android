@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -14,7 +15,8 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Locale
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -26,7 +28,7 @@ import java.util.zip.ZipInputStream
  */
 class WakeWordEngine(
     private val context: Context,
-    private val phrases: List<String> = listOf("hey freehand", "okay freehand", "hey free hand"),
+    private val phrases: List<String> = listOf("hey freehand", "okay freehand", "hey free hand", "okay free hand"),
     private val onReady: () -> Unit,
     private val onWake: (String) -> Unit,
     private val onError: (String) -> Unit,
@@ -34,7 +36,8 @@ class WakeWordEngine(
     @Volatile private var running = false
     @Volatile private var record: AudioRecord? = null
     private var thread: Thread? = null
-    private val normalized = phrases.map { normalize(it) }.filter { it.isNotEmpty() }
+    @Volatile private var download: Call? = null
+    private val wakePhrases = WakePhrase(phrases)
 
     val active: Boolean get() = running
 
@@ -47,6 +50,7 @@ class WakeWordEngine(
     fun stop() {
         if (!running && thread == null) return
         running = false
+        download?.cancel()
         runCatching { record?.stop() }
         try { thread?.join(600) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         thread = null
@@ -58,12 +62,13 @@ class WakeWordEngine(
         var recognizer: Recognizer? = null
         var model: Model? = null
         var rec: AudioRecord? = null
+        var heard: String? = null
         try {
             val dir = ensureModel()
             if (!running) return
             LibVosk.setLogLevel(LogLevel.WARNINGS)
             model = Model(dir.absolutePath)
-            recognizer = Recognizer(model, 16000.0f)
+            recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             )
@@ -79,7 +84,6 @@ class WakeWordEngine(
                 maxOf(minBuf * 2, 6400),
             )
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
                 onError("Could not initialize wake microphone")
                 return
             }
@@ -89,128 +93,109 @@ class WakeWordEngine(
             onReady()
             val buf = ShortArray(1600) // 100 ms at 16 kHz
             while (running) {
-                val n = try { rec.read(buf, 0, buf.size) } catch (_: Throwable) { -1 }
-                if (n <= 0) {
-                    if (!running) break
-                    continue
-                }
-                val r = recognizer
-                var text: String? = null
-                if (r.acceptWaveForm(buf, n)) {
-                    text = org.json.JSONObject(r.result).optString("text", "")
-                } else {
-                    text = JSONObject(r.partialResult).optString("partial", "")
-                }
-                val hit = matchPhrase(text)
-                if (hit != null) {
-                    running = false
-                    onWake(hit)
-                    break
-                }
+                val n = rec.read(buf, 0, buf.size)
+                if (!running) break
+                if (n < 0) throw IOException("Wake microphone read failed ($n)")
+                if (n == 0) continue
+                val final = recognizer.acceptWaveForm(buf, n)
+                val result = if (final) JSONObject(recognizer.result).optString("text")
+                    else JSONObject(recognizer.partialResult).optString("partial")
+                heard = wakePhrases.match(result)
+                if (heard != null) break
             }
         } catch (t: Throwable) {
             if (running) onError(t.message ?: t.javaClass.simpleName)
         } finally {
-            running = false
             runCatching { rec?.stop() }
             runCatching { rec?.release() }
             record = null
             runCatching { recognizer?.close() }
             runCatching { model?.close() }
+            val deliverWake = running
+            running = false
+            if (deliverWake) heard?.let(onWake)
         }
     }
 
-    private fun matchPhrase(text: String?): String? {
-        if (text.isNullOrBlank()) return null
-        val norm = normalize(text)
-        if (norm.isEmpty()) return null
-        for (i in normalized.indices) {
-            if (norm.contains(normalized[i])) return phrases.getOrNull(i) ?: phrases.first()
-        }
-        return null
-    }
+    private fun ensureModel(): File = synchronized(modelLock) {
+        val target = File(context.filesDir, MODEL_DIR)
+        val ready = File(target, ".verified-$MODEL_SHA256")
+        if (ready.isFile && File(target, "am/final.mdl").isFile &&
+            File(target, "conf/model.conf").isFile) return@synchronized target
 
-    private fun normalize(s: String): String {
-        val sb = StringBuilder(s.length)
-        for (c in s.lowercase(Locale.ROOT)) {
-            if (c.isLetterOrDigit()) sb.append(c)
-        }
-        return sb.toString()
-    }
-
-    private fun modelDir(): File = File(context.filesDir, MODEL_DIR)
-
-    private fun ensureModel(): File {
-        val dir = modelDir()
-        if (File(dir, "am/final.mdl").isFile() && File(dir, "conf/model.conf").isFile()) return dir
-        val zip = File(context.cacheDir, "$MODEL_DIR.zip")
-        val tmp = File(context.cacheDir, "$MODEL_DIR.zip.part")
-        if (tmp.isFile() && tmp.length() > 10_000_000) {
-            tmp.renameTo(zip)
-        }
-        if (!zip.isFile() || zip.length() < 10_000_000) {
+        val zip = File(context.cacheDir, "$MODEL_DIR.zip.part")
+        val staging = File(context.filesDir, "$MODEL_DIR.staging")
+        try {
+            check(running) { "Wake model setup canceled" }
             AgentBus.log("Wake word: downloading offline English model (~40 MB)…")
-            val client = OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .build()
-            val req = Request.Builder().url(MODEL_URL).build()
-            val resp = client.newCall(req).execute()
-            resp.use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("Model download failed HTTP ${r.code}")
-                val body = r.body ?: throw IllegalStateException("Model download failed: empty response")
-                val total = body.contentLength()
-                var done = 0L
-                var nextLog = 25
+            val digest = MessageDigest.getInstance("SHA-256")
+            val call = http.newCall(Request.Builder().url(MODEL_URL).build())
+            download = call
+            if (!running) call.cancel()
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Wake model download failed (HTTP ${response.code})")
+                val body = response.body ?: throw IOException("Wake model download returned no content")
                 body.byteStream().use { input ->
-                    FileOutputStream(tmp).use { out ->
+                    FileOutputStream(zip).use { out ->
                         val buf = ByteArray(64 * 1024)
-                        while (true) {
+                        var total = 0L
+                        while (running) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            if (!running) throw IllegalStateException("Cancelled")
+                            total += n
+                            if (total > MAX_ARCHIVE_BYTES) throw IOException("Wake model download exceeded the size limit")
+                            digest.update(buf, 0, n)
                             out.write(buf, 0, n)
-                            done += n
-                            if (total > 0) {
-                                val pct = (done * 100 / total).toInt()
-                                if (pct >= nextLog) {
-                                    AgentBus.log("Wake word: model download $pct%")
-                                    nextLog = ((pct / 25) + 1) * 25
-                                }
-                            }
                         }
                     }
                 }
             }
-            if (!tmp.renameTo(zip)) {
-                tmp.copyTo(zip, overwrite = true)
-                tmp.delete()
-            }
-        }
-        AgentBus.log("Wake word: extracting offline model…")
-        val root = context.filesDir
-        val rootPath = root.canonicalPath
-        ZipInputStream(zip.inputStream().buffered()).use { zin ->
-            while (true) {
-                val entry = zin.nextEntry ?: break
-                val out = File(root, entry.name)
-                val canon = out.canonicalPath
-                if (!canon.startsWith(rootPath + File.separator)) continue
-                if (entry.isDirectory) {
-                    out.mkdirs()
-                } else {
-                    out.parentFile?.mkdirs()
-                    FileOutputStream(out).use { fos -> zin.copyTo(fos) }
+            check(running) { "Wake model setup canceled" }
+            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            check(sha256 == MODEL_SHA256) { "Wake model download checksum did not match" }
+            download = null
+            AgentBus.log("Wake word: extracting offline model…")
+            staging.deleteRecursively()
+            check(staging.mkdir()) { "Could not create the wake model staging directory" }
+            val root = staging.canonicalPath + File.separator
+            ZipInputStream(zip.inputStream().buffered()).use { zin ->
+                while (running) {
+                    val entry = zin.nextEntry ?: break
+                    val name = entry.name.removePrefix("$MODEL_DIR/")
+                    if (name == entry.name || name.isEmpty()) continue
+                    val out = File(staging, name)
+                    check(out.canonicalPath.startsWith(root)) { "Invalid wake model archive entry" }
+                    if (entry.isDirectory) out.mkdirs()
+                    else {
+                        out.parentFile?.mkdirs()
+                        FileOutputStream(out).use { zin.copyTo(it) }
+                    }
                 }
             }
+            check(running) { "Wake model setup canceled" }
+            check(File(staging, "am/final.mdl").isFile && File(staging, "conf/model.conf").isFile) {
+                "Extracted wake model is incomplete"
+            }
+            File(staging, ready.name).createNewFile()
+            check(target.deleteRecursively() && staging.renameTo(target)) { "Could not install the wake model" }
+            AgentBus.log("Wake word: offline model ready")
+            target
+        } finally {
+            download = null
+            zip.delete()
+            staging.deleteRecursively()
         }
-        if (!File(dir, "am/final.mdl").isFile()) throw IllegalStateException("Extracted model is incomplete")
-        runCatching { zip.delete() }
-        AgentBus.log("Wake word: offline model ready")
-        return dir
     }
 
     companion object {
+        private const val MAX_ARCHIVE_BYTES = 50L * 1024 * 1024
+        private const val MODEL_SHA256 = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+        private val modelLock = Any()
+        private val http = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+
         const val SAMPLE_RATE = 16000
         const val MODEL_DIR = "vosk-model-small-en-us-0.15"
         const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"

@@ -108,11 +108,11 @@ object EmbeddedBrain {
                 val st = JSONObject(bridge.callAttr("status").toString())
                 val phase = st.optString("phase")
                 if (phase == "error") {
-                    if (!stopRequested) onDone(false, st.optString("error").ifEmpty { "Python 启动失败" })
+                    if (!stopRequested) onDone(false, st.optString("error").ifEmpty { "Python startup failed" })
                     return
                 }
                 if (phase == "stopped") {
-                    if (!stopRequested) onDone(false, if (listening) "brain 已停止" else "brain 意外退出")
+                    if (!stopRequested) onDone(false, if (listening) "Brain stopped" else "Brain exited unexpectedly")
                     return
                 }
                 if (!listening) {
@@ -121,7 +121,7 @@ object EmbeddedBrain {
                         if (!stopRequested) onDone(true, null)
                     } else if (System.currentTimeMillis() > deadline) {
                         runCatching { bridge.callAttr("stop") }
-                        if (!stopRequested) onDone(false, "启动超时（60 秒）")
+                        if (!stopRequested) onDone(false, "Startup timed out after 60 seconds")
                         return
                     }
                     Thread.sleep(150)

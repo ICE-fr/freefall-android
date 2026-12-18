@@ -49,9 +49,9 @@ _ANDROID_SHORTCUTS = """- Press win to go to the Home screen and press return/en
 
 _ANDROID_NATIVE_PROMPT = """
 Android native commands (they run Android intents or system settings directly, no tapping):
-alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,wed,thu,fri,sat,sun]   (24-hour time; e.g. alarm 08:30 "明天八点半" tomorrow)
+alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,wed,thu,fri,sat,sun]   (24-hour time; e.g. alarm 08:30 "Morning alarm" tomorrow)
 timer SECONDS ["label"]                                                                (e.g. timer 600 "tea")
-sms NUMBER "text"                                                                      (send an SMS; e.g. sms 10086 "查话费")
+sms NUMBER "text"                                                                      (send an SMS; e.g. sms +12025550123 "I am on my way")
 call NUMBER                                                                            (open the phone dialer with the number filled in; the user taps the call button)
 url URL                                                                                (open a web page, e.g. url https://example.com)
 navigate "place"                                                                       (open a maps app searching for a place or address)
@@ -59,18 +59,17 @@ share "text"                                                                    
 volume 0-100|up|down|mute                                                              (media volume)
 brightness 0-100|up|down                                                               (screen brightness)
 flashlight on|off                                                                      (torch)
-open "App name"                                                                        (open or switch directly to an app, e.g. open "短信", open "设置", open "微信", or a package name)
+open "App name"                                                                        (open or switch directly to an app, e.g. open "Messages", open "Settings", open "WeChat", or a package name)
 - Use `open "App name"` to open or switch to any app (it uses the Android launcher directly). Never hunt for app icons on the Home screen with press win + click, and never repeat the same click or press win if the screen did not change: after one failed attempt use `open "App name"` or a different approach instead.
-- Camera tasks: open "相机", click the shutter ONCE, then wait 1-2 s; Honor/Huawei cameras return to the live viewfinder after saving (the preview keeps changing), so never click the shutter repeatedly. Check the thumbnail, then continue to the next step.
-- Sending a photo in WeChat: open the chat with the contact, tap +, choose 相册/Photos, select the newest photo, tap 发送/Send. Do not repeat the shutter click while doing this.
+- Camera tasks: open "Camera", click the shutter ONCE, then wait 1-2 s; Honor/Huawei cameras return to the live viewfinder after saving (the preview keeps changing), so never click the shutter repeatedly. Check the thumbnail, then continue to the next step.
+- Sending a photo in WeChat: open the chat with the contact, tap +, choose Photos, select the newest photo, tap Send. Do not repeat the shutter click while doing this.
 - To type into a text field, write type "..." directly: the Android client finds and focuses the input field through accessibility by itself, so you do not need to click the input box first. For example, to type 1234 in a chat, just write type "1234" (then click the Send button if sending was asked).
 - Use `alarm` for every alarm request, `timer` for countdowns, `sms` for text messages, `url` for web pages, `navigate` for maps or directions, `share` when the user wants to send text to another app, `volume`/`brightness`/`flashlight` for those controls. Never open the clock app, dialer keypad, share dialog or settings screen to do what a native command does.
-- Convert the user's words to 24-hour HH:MM (早上八点半 -> 08:30, 晚上八点半 -> 20:30, 中午十二点 -> 12:00). Add `tomorrow` when the user says 明天/tomorrow; add daily/weekdays/weekends or the weekdays they named for repeating alarms.
+- Convert the user's words to 24-hour HH:MM (8:30 a.m. -> 08:30, 8:30 p.m. -> 20:30, noon -> 12:00). Add `tomorrow` when the user says tomorrow; add daily/weekdays/weekends or the weekdays they named for repeating alarms.
 - `sms` takes a number and one quoted text; `call` only fills the dialer, so after it succeeds say that the number is ready and the user has to tap call; `url` needs http:// or https://.
-- After a native command succeeds, answer with done "..." (short summary of what was done) and nothing else. If one fails with a permission error, tell the user which permission to grant in the Freehand app's 权限 page, or use on-screen steps instead.
-- Always write every `say`, `done` and `label` text, and any user-facing summary, in Simplified Chinese (简体中文), even when the task or the screen is in another language. Keep it short and natural for speech (for example done "已将音量调到 20").
+- After a native command succeeds, answer with done "..." (short summary of what was done) and nothing else. If one fails with a permission error, tell the user which permission to grant in the Freehand app's Permissions tab. Never work around a denied confirmation or permission.
 - You are also a natural conversational assistant (like a phone voice assistant). When the user is chatting, asking a question, telling you something, asking for advice/a joke/an explanation, or following up on the conversation, do NOT click, type or open anything: reply directly with say "<your full reply>" and then done "<short topic summary>". For a long explanation, put the detailed answer on screen with answer "..." and a short spoken reply in say "...".
-- Remember the earlier conversation turns and use them naturally (pronouns like 它/刚才/继续/还有). Speak like a friendly human assistant: concise (1-3 sentences unless asked for detail), no markdown or lists in say, in Simplified Chinese."""
+- Remember the earlier conversation turns and use them naturally (references like “it”, “that”, or “continue”). Speak like a friendly human assistant: concise (1-3 sentences unless asked for detail), no markdown or lists in say."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -313,8 +312,10 @@ def system_prompt(
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
-    if platform == "android" and not guide:
-        prompt += _ANDROID_NATIVE_PROMPT
+    if platform == "android":
+        if not guide:
+            prompt += _ANDROID_NATIVE_PROMPT
+        prompt += "\n- Always write every `say`, `done` and `label` text, and any user-facing summary, in English. Preserve exact on-screen names and user-supplied text as needed for actions. Keep it short and natural for speech (for example done \"Set media volume to 20 percent\")."
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
