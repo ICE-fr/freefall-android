@@ -101,7 +101,7 @@ Confirmations (`confirm.request`) appear as a countdown overlay pill; timeout or
   - Chinese TTS: `com.hihonor.voiceengine`, language `zho`; Chinese localized errors/results (e.g. 「尝试了10轮仍未完成，已停止」);
   - Shizuku UserService: `Shizuku 已授权（UserService 已连接）`; in WeChat with no accessibility editable node, text input succeeded via `SHIZUKU UserService(UiAutomation)`;
   - Not yet verified on device: Shizuku screenshot mode (no MediaProjection) and boot/unlock auto-restore on Android 17 (background microphone FGS start may be rejected — see log).
-- Signed release APK not rebuilt; GitHub Release v0.1.0 is an early build.
+- Signed release APK `v0.2.0` is published on GitHub Releases (wake word, Shizuku UserService, Chinese TTS and background keep-alive included).
 
 ## Known limitations
 
