@@ -247,8 +247,16 @@ class FreefallAccessibilityService : AccessibilityService() {
                 if (isEditableNode(node)) {
                     scored.add(100 to node)
                 } else {
+                    val cls = runCatching { node.className?.toString() }.getOrNull().orEmpty()
+                    val simple = cls.substringAfterLast('.')
+                    val iconLike = simple.contains("ImageView", true) || simple.contains("Button", true) ||
+                        simple.contains("TextView", true)
+                    val desc = nodeTexts(node).joinToString(" ")
+                    val voiceLike = listOf("语音", "表情", "emoji", "voice", "按住", "键盘", "更多", "加号").any {
+                        desc.contains(it, ignoreCase = true)
+                    }
                     val clickable = runCatching { node.isClickable || node.isFocusable }.getOrDefault(false)
-                    if (clickable) {
+                    if (!iconLike && !voiceLike && clickable) {
                         val score = inputKeywordScore(node)
                         if (score > 0) scored.add(score to node)
                     }
@@ -300,13 +308,23 @@ class FreefallAccessibilityService : AccessibilityService() {
             if (typeViaImeKeys(text)) return true
         }
         if (typeViaImeKeys(text)) return true
-        if (PrivilegedShell.mode() != PrivilegedShell.Mode.NONE && PrivilegedShell.typeTextViaUi(text)) {
-            AgentBus.log("输入：无障碍找不到可编辑节点，已用 ${PrivilegedShell.mode()} + uiautomator/input 输入")
-            return true
+        val priv = PrivilegedShell.mode()
+        if (priv != PrivilegedShell.Mode.NONE) {
+            // If the IME window is already up, some field has input focus even
+            // when neither accessibility nor uiautomator exposes its node.
+            val imeUp = try { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (_: Throwable) { false }
+            if (imeUp && PrivilegedShell.inputText(text)) {
+                AgentBus.log("输入：无障碍无节点，输入法已弹出，改用 $priv 的 input text")
+                return true
+            }
+            if (PrivilegedShell.typeTextViaUi(text)) {
+                AgentBus.log("输入：无障碍找不到可编辑节点，已用 $priv + uiautomator/input 输入")
+                return true
+            }
         }
         AgentBus.log(
             "输入失败：未找到可编辑输入框（窗口数=${windowRoots().size}，候选=${candidates.size}，窗口=${describeWindows()}，" +
-                "特权=${PrivilegedShell.mode()}）",
+                "特权=$priv）",
         )
         return false
     }
@@ -402,6 +420,7 @@ class FreefallAccessibilityService : AccessibilityService() {
             AgentBus.log("输入：已通过屏幕键盘输入 $typed 个字符")
             return true
         }
+        AgentBus.log("输入：屏幕键盘按键匹配失败（已输入 $typed/${text.length}，识别按键=${keys.size}）")
         return false
     }
 

@@ -65,14 +65,21 @@ object PrivilegedShell {
     }
 
     fun exec(cmd: String, timeoutMs: Long = 6000): String? {
-        return when (mode()) {
+        val m = mode()
+        if (m == Mode.NONE) return null
+        val (ok, out) = when (m) {
             Mode.ROOT -> execProcess(arrayOf("su", "-c", cmd), timeoutMs)
             Mode.SHIZUKU -> execProcess(arrayOf("sh", "-c", cmd), timeoutMs, useShizuku = true)
-            Mode.NONE -> null
+            Mode.NONE -> false to ""
         }
+        if (!ok) {
+            AgentBus.log("特权命令失败（$m）：${cmd.take(60)} → ${out.take(140).replace("\n", " ")}")
+            return null
+        }
+        return out
     }
 
-    private fun execProcess(cmd: Array<String>, timeoutMs: Long, useShizuku: Boolean = false): String? {
+    private fun execProcess(cmd: Array<String>, timeoutMs: Long, useShizuku: Boolean = false): Pair<Boolean, String> {
         return try {
             val p = if (useShizuku) Shizuku.newProcess(cmd, null, null) else ProcessBuilder(*cmd).redirectErrorStream(true).start()
             val sb = StringBuilder()
@@ -92,12 +99,13 @@ object PrivilegedShell {
             val done = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!done) {
                 p.destroy()
-                return null
+                return false to "timeout after ${timeoutMs}ms"
             }
             reader.join(500)
-            if (p.exitValue() == 0) sb.toString() else null
-        } catch (_: Throwable) {
-            null
+            val text = sb.toString()
+            if (p.exitValue() == 0) true to text else false to text
+        } catch (t: Throwable) {
+            false to (t.message ?: t.javaClass.simpleName)
         }
     }
 
@@ -162,7 +170,11 @@ object PrivilegedShell {
     fun typeTextViaUi(text: String): Boolean {
         if (mode() == Mode.NONE) return false
         if (text.isEmpty() || text.any { it.code !in 32..126 }) return false
-        val nodes = dumpUi() ?: return false
+        val nodes = dumpUi()
+        if (nodes == null) {
+            AgentBus.log("输入（特权）：uiautomator dump 失败")
+            return false
+        }
         fun editable(n: UiNode): Boolean {
             val c = n.cls.lowercase()
             val b = n.bounds
@@ -182,7 +194,11 @@ object PrivilegedShell {
             val focusedEditor = nodes.firstOrNull { n ->
                 n.focused && (n.cls.lowercase().contains("edit") || n.id.lowercase().contains("edit") ||
                     n.id.lowercase().contains("input"))
-            } ?: return false
+            }
+            if (focusedEditor == null) {
+                AgentBus.log("输入（特权）：uiautomator 节点=${nodes.size} 未找到 EditText 或聚焦编辑器")
+                return false
+            }
             val cx = (focusedEditor.bounds[0] + focusedEditor.bounds[2]) / 2
             val cy = (focusedEditor.bounds[1] + focusedEditor.bounds[3]) / 2
             tap(cx, cy)

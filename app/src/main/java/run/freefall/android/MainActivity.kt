@@ -570,7 +570,8 @@ class MainActivity : Activity(), AgentBus.Listener {
                     runOnUiThread {
                         when {
                             mode != PrivilegedShell.Mode.NONE -> {
-                                AgentBus.log("高级输入：$st")
+                                val idOut = PrivilegedShell.exec("id")?.trim()?.take(120)
+                                AgentBus.log("高级输入：$st · exec(id)=${idOut ?: "失败"}")
                                 toast(st)
                             }
                             alive -> {
