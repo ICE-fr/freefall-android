@@ -29,6 +29,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
 
 APK 输出：`app/build/outputs/apk/debug/app-debug.apk`（包名 `run.freefall.android`，minSdk 29，targetSdk 34，ABI 为 arm64-v8a + x86_64，约 45 MB）。
 
+Release 构建（已签名）：在仓库根目录创建被 git 忽略的 `keystore.properties`（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`），运行 `./gradlew assembleRelease`，输出 `app/build/outputs/apk/release/app-release.apk`；没有该文件时 release APK 不签名。
+
 Python 部分位于 `app/src/main/python/`：
 
 - `freefall/` —— 上游 `freefall` 包源码（含 LICENSE），只做了一处小的 Android 补丁：接受 `platform: "android"`，planner 提示词按 Android 调整，并在语法和提示词里加入 Android 原生命令：

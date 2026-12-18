@@ -38,6 +38,12 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
 APK: `app/build/outputs/apk/debug/app-debug.apk` (package `run.freefall.android`,
 minSdk 29, targetSdk 34, ABIs arm64-v8a + x86_64, about 45 MB).
 
+Release build (signed): create a git-ignored `keystore.properties` in the repo
+root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and run
+`./gradlew assembleRelease`; the APK is
+`app/build/outputs/apk/release/app-release.apk`. Without that file the release
+APK is unsigned.
+
 The Python side is in `app/src/main/python/`:
 
 - `freefall/` — upstream `freefall` package source (LICENSE included) with a
