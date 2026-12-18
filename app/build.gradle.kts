@@ -64,7 +64,7 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.13"
-        buildPython("/usr/local/bin/python3.13")
+        buildPython(System.getenv("FREEHAND_BUILD_PYTHON") ?: "python3.13")
         pip {
             install("pillow==11.0.0")
             install("websockets==15.0.1")
@@ -78,7 +78,7 @@ dependencies {
     // Optional privileged shell (input / uiautomator) when Shizuku is running.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
-    // Offline wake word (Vosk small Chinese model downloaded on first use).
+    // Offline wake word (Vosk small English model downloaded on first use).
     implementation("com.alphacephei:vosk-android:0.3.75")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
