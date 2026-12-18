@@ -2,32 +2,24 @@
 
 English · [中文](README.zh-CN.md)
 
-Android app (Freehand) for [Freefall](https://github.com/walidboulanouar/freefall) — the
-voice + screen agent that is macOS-only upstream. The APK bundles **both**:
+Android app (Freehand) for [Freefall](https://github.com/walidboulanouar/freefall) — the upstream voice + screen agent that is macOS-first. One APK bundles **both sides**:
 
-- the **client**: screen and push-to-talk/continuous-voice streaming, AccessibilityService
-  execution of `computer.commands`, and the companion overlay (status chip,
-  `say` bubble, confirmation pill, drawings);
-- the **server (brain)**: the upstream Python `freefall serve`
-  package (v0.3.0 plus upstream main fixes up to 6557f21, MIT), run inside the app by Chaquopy (Python 3.13) on
-  `127.0.0.1:8765`. No computer is required.
+- **client (Kotlin)**: screen capture, push-to-talk / continuous conversation / offline wake word, Chinese TTS, `computer.commands` execution through AccessibilityService or Shizuku, a four-tab UI and an optional overlay;
+- **brain (Python 3.13 / Chaquopy)**: upstream `freefall serve` (v0.3.0 plus upstream main fixes through `6557f21`, MIT) with Android patches, running in-app on `127.0.0.1:8765`. No computer is required.
 
 ```
-┌─────────────────────────────── one APK ───────────────────────────────┐
-│ FreefallService (Kotlin)              EmbeddedBrain (Python 3.13)      │
-│ MediaProjection → JPEG ──┐            freefall.server (upstream)       │
-│ 24 kHz PCM16 mic (PTT/连续)┼─ WebSocket ─▶ planner / decider / gate      │
-│ AccessibilityService ◀───┘ ws://127.0.0.1:8765/v1/session             │
-│ Overlay (chip/draw/confirm) ◀───── say / label / confirm / commands    │
-└────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────── one APK ────────────────────────────────┐
+│ FreefallService (Kotlin)                EmbeddedBrain (Python 3.13)      │
+│ MediaProjection / Shizuku capture → JPEG┐  freefall.server (upstream)     │
+│ 24 kHz PCM16 mic / Vosk wake word ──────┼─ WebSocket ─▶ planner/gate/TTS  │
+│ AccessibilityService + Shizuku UserSvc ─┘ ws://127.0.0.1:8765/v1/session │
+│ Overlay (optional chip/bubble/confirm/draw) ◀── say/label/commands       │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Build
 
-Requirements: JDK 17+, Android SDK 34 + NDK (`local.properties` points at
-`/usr/local/share/android-commandlinetools`), Python 3.13 on the build machine
-(`/usr/local/bin/python3.13`), and network access on the first build (Chaquopy
-downloads the Python 3.13 runtime and the pip packages).
+Requirements: JDK 17+, Android SDK 34 + NDK (`local.properties` points at `/usr/local/share/android-commandlinetools`), Python 3.13 (`/usr/local/bin/python3.13`), and network access on first build (Chaquopy runtime/wheels, Gradle resolves Shizuku/Vosk).
 
 ```bash
 cd freefall-android
@@ -35,287 +27,124 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
   ./gradlew testDebugUnitTest assembleDebug
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk` (package `run.freefall.android`,
-minSdk 29, targetSdk 34, ABIs arm64-v8a + x86_64, about 45 MB).
+- Output: `app/build/outputs/apk/debug/app-debug.apk` (package `run.freefall.android`, minSdk 29, targetSdk 34, ABIs arm64-v8a + x86_64, about 67 MB including ~20 MB Vosk native libs).
+- Kotlin deps: OkHttp 4.12, `dev.rikka.shizuku:api/provider:13.1.5`, `com.alphacephei:vosk-android:0.3.75`; `buildFeatures.aidl = true`; `gradle.properties` sets `android.useAndroidX=true` solely for Shizuku's `androidx.annotation` transitive.
+- Python deps: `websockets==15.0.1`, `httpx==0.29.0`, `pillow==11.0.0` (no `mcp`/`pydantic`/`cryptography`/`onnxruntime`).
+- Signed release: create a git-ignored `keystore.properties` in the repo root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and run `./gradlew assembleRelease`; output `app/build/outputs/apk/release/app-release.apk`. Without it the release APK is unsigned.
 
-Release build (signed): create a git-ignored `keystore.properties` in the repo
-root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and run
-`./gradlew assembleRelease`; the APK is
-`app/build/outputs/apk/release/app-release.apk`. Without that file the release
-APK is unsigned.
+## Bundled brain and Android patches
 
-The Python side is in `app/src/main/python/`:
+Source in `app/src/main/python/freefall/` (LICENSE included), synced to upstream main `6557f21` (including the 3-refused-turn stuck guard #1226) with these Android patches:
 
-- `freefall/` — upstream `freefall` package source (LICENSE included) with a
-  small Android patch: `platform: "android"` is accepted, the planner prompt
-  is Android-specific, and Android native commands are added to the grammar
-  and the prompt:
+- accepts `platform: "android"`; Android planner prompt and `GLOBAL_COMBOS["android"]`;
+- Android native commands emitted by the planner and executed by Kotlin via intents/system APIs (no UI tapping):
   - `alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]`
   - `timer SECONDS ["label"]`
-  - `sms NUMBER "text"` · `call NUMBER` (opens the dialer)
-  - `url URL` · `navigate "place"` · `share "text"`
-  - `volume 0-100|up|down|mute` · `brightness 0-100|up|down` ·
-    `flashlight on|off`
-- `freefall_android.py` — the Kotlin↔Python bridge that starts/stops
-  `freefall.server.serve` and forwards its logs.
-
-The client executes native commands with Android's standard intents / system
-APIs instead of tapping apps, so the planner does not have to drive the clock
-app, dialer keypad or share dialog:
-
-| Command | Android API | Notes / permission |
-| --- | --- | --- |
-| `alarm` / `timer` | `AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` | `SET_ALARM` (normal); `EXTRA_SKIP_UI=true`; `tomorrow` is one-shot "next HH:MM" when that time passed today, otherwise a weekly alarm on tomorrow's weekday (Android's alarm intent has no one-shot future-date extra) |
-| `sms` | `SmsManager.sendTextMessage` (multipart for long texts) | runtime `SEND_SMS` (授权 in 权限 tab) |
-| `call` | `Intent.ACTION_DIAL` (`tel:`) | fills the dialer; the user taps call |
-| `url` | `Intent.ACTION_VIEW` | opens the browser |
-| `navigate` | `Intent.ACTION_VIEW` (`geo:0,0?q=`) | opens the maps app |
-| `share` | `Intent.ACTION_SEND` + chooser | opens the share sheet |
-| `volume` | `AudioManager` (media stream) | percentage or up/down/mute |
-| `brightness` | `Settings.System.SCREEN_BRIGHTNESS` (manual mode) | special access `WRITE_SETTINGS` (授权 in 权限 tab) |
-| `flashlight` | `CameraManager.setTorchMode` | no permission |
-
-Only the dependencies `freefall serve` needs at runtime are bundled:
-`websockets==15.0.1`, `httpx==0.29.0` (+ `anyio`, `httpcore`, `h11`, `idna`,
-`certifi`), `pillow==11.0.0` (the Pillow Android wheel available in the
-Chaquopy index for Python 3.13). `mcp`/`pydantic` (MCP server command),
-`cryptography` (updater), and `onnxruntime` (local Parakeet/Whisper STT) are
-not bundled.
+  - `sms NUMBER "text"` · `call NUMBER` (dialer) · `url URL` · `navigate "place"` · `share "text"`
+  - `volume 0-100|up|down|mute` · `brightness 0-100|up|down` · `flashlight on|off`
+  - `open "App"` (launcher / `CATEGORY_APP_MESSAGING` aliases, e.g. `open "短信"` → 信息);
+- Chinese voice and assistant-style chat: `say`/`done`/`label` and user-facing summaries are required in Simplified Chinese; chat/questions are answered with `say` without touching the screen; built-in English errors are localized to Chinese before TTS;
+- conversation memory: Android keeps the last 12 turns / 1 hour (including the assistant's `say` replies);
+- loop guards: exact-repeat guard plus Android 5-turn no-screen-change → `stuck` (warning after 3 turns).
 
 ## Run
 
-The app has four bottom tabs:
+Four bottom tabs: **运行** (status, start/stop, PTT, continuous conversation, wake word default on, typed input), **设置** (brain URL, embedded brain, provider/decider/stt, API keys/env), **权限** (safety mode, Drive consent, confirmations, voice playback, desktop chip toggle, permissions/keep-alive/Root/Shizuku), **日志** (live log, also `files/freefall.log`).
 
-- **运行** — live status, 开始/停止, hold-to-talk button, typed request box;
-- **设置** — Brain address, embedded brain toggle, planner/decider/stt and API
-  keys;
-- **权限** — safety mode, Drive consent, confirmation toggle, TTS, and the
-  permission checklist (microphone, overlay, accessibility, SMS, modify system
-  settings, notifications);
-- **日志** — the live client/brain log.
+1. Install the APK. Grant in **权限**: microphone, Freehand accessibility (can stay enabled together with GKD), notifications (optional), overlay (only needed for bubbles/confirmations/drawings); SMS and WRITE_SETTINGS only for `sms`/`brightness`.
+2. Fill models in **设置**, e.g. DeepSeek: `provider=deepseek:deepseek-flash` (vision), `decider=local`, `stt=deepseek:asr`, `DEEPSEEK_API_KEY=…`. Keep the brain URL `ws://127.0.0.1:8765/v1/session`.
+3. On **运行** tap **开始**:
+   - with Shizuku authorized the app captures screens through Shizuku UiAutomation and skips the MediaProjection prompt;
+   - otherwise accept the screen-capture prompt; the foreground service and embedded brain start.
+   - Wake word is on by default (first use downloads the ~42 MB Vosk small Chinese model `vosk-model-small-cn-0.22` into app files and unzips it). Once ready, just say **「小爱同学」** (also 「小爱小爱」/「嗨小爱」). It speaks 「在」, listens to one utterance automatically, sends it to the brain, speaks the reply, then returns to wake standby. No clicks or hold-to-talk needed; you can also turn wake word off and use PTT, continuous conversation or typed input.
+4. Replies, task outcomes and user-facing errors are spoken in Chinese by system TTS (disable via **语音播报** in 权限). Continuous mode pauses capture while TTS speaks and resumes after; multi-turn context is kept.
+5. Notification actions are separate: **暂停** stops continuous voice/wake word/PTT/TTS and drops pending commands while keeping the service and brain session; the notification switches to **继续 / 停止**; **继续** restores the previous voice mode; **停止** exits the service and disables saved wake word. Volume Down twice = pause (requires Freehand accessibility; keep it enabled alongside GKD).
+6. The desktop floating capsule is **hidden by default** — no on-screen status/mic/stop button after starting. Enable **显示桌面悬浮胶囊** in 权限 to show it live; bubbles/confirmations/drawings still use overlay permission (revoking overlay disables those, and risky confirmations are denied).
+7. Screen understanding: JPEG frames (long edge 1280, quality 70; MediaProjection change-gated up to ~10 fps with 1 s heartbeat, or Shizuku UiAutomation ~450 ms/frame) go to the multimodal planner, which can `inspect X Y W H` a region, show `answer` cards and speak `say`. Ask “what is on screen / read this” (requires a vision model + network; `FLAG_SECURE` windows capture blank).
+8. Typing/sending: `type` searches all interactive windows for editable nodes (`ACTION_FOCUS`/`ACTION_SET_TEXT`, Unicode); falls back to paste, on-screen keyboard key nodes, Shizuku UserService (UiAutomation `ACTION_SET_TEXT`/`KeyEvent`, Unicode-capable) or Root `input text` (ASCII/digits). Taps landing inside the IME window click the underlying app control (e.g. WeChat's 发送) via accessibility/Shizuku or hide the IME first, avoiding Baidu IME's voice key.
+9. Background keep-alive (GKD-style): sticky foreground notification, `stopWithTask=false`, `onTaskRemoved`, `PARTIAL_WAKE_LOCK` while continuous/wake word is armed; 权限 has **后台保活（忽略电池优化）** and **自启动 / 后台活动** (Honor/Huawei startup manager); wake toggle is remembered and resumes on next start; `WakeBootReceiver` tries to restore wake standby after boot/unlock/update using Shizuku capture (Android 14+ may block background microphone FGS start — check the log).
+10. Optional remote brain: uncheck **在手机内运行 brain**, use `ws://<pc-ip>:8765/v1/session` (or `adb reverse tcp:8765 tcp:8765`) and run `freefall serve --host 0.0.0.0 --port 8765 …` on the computer. Remote brains get `platform: "linux"` and no Android native commands.
 
-1. Install the APK and in the **权限** tab grant: microphone, overlay (悬浮窗),
-   the Freehand accessibility service, notifications (optional), and SMS /
-   modify system settings if you use the `sms` / `brightness` commands.
+## Root / Shizuku
 
-2. In the **设置** tab keep **在手机内运行 brain** checked (default) and
-   fill in:
-
-   - Planner `provider` (default `openrouter:anthropic/claude-haiku-5.5`)
-   - decider (default `openai:gpt-6-luna`)
-   - `stt` (default `openai:gpt-4o-mini-transcribe`; use `off` to disable
-     push-to-talk transcription)
-   - `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, and any other
-     keys as `KEY=VALUE` lines (e.g. `ANTHROPIC_API_KEY=…`)
-
-   DeepSeek example: `provider` = `deepseek:deepseek-flash` (vision; the
-   `deepseek-v4-pro` model is text-only and cannot read the screen),
-   `decider` = `local` (offline heuristics, no key) or
-   `structured:deepseek:deepseek-flash`, `stt` = `deepseek:asr`, and
-   `DEEPSEEK_API_KEY` set.
-
-   Keep the brain address `ws://127.0.0.1:8765/v1/session`. Go to **运行**, tap
-   **开始** and accept the screen-capture prompt; the service starts the embedded brain,
-   waits for `127.0.0.1:8765`, then connects. Brain notes and errors appear in
-   the app log prefixed `[brain]`.
-
-3. Optional remote brain: uncheck **在手机内运行 brain**, set the address to
-   `ws://<computer-ip>:8765/v1/session` (or use `adb reverse tcp:8765
-   tcp:8765` with `ws://127.0.0.1:8765/v1/session`) and run the brain on the
-   computer as before:
-
-   ```bash
-   cd freefall-src
-   freefall serve --host 0.0.0.0 --port 8765 \
-     --provider openrouter:anthropic/claude-haiku-5.5 \
-     --decider openai:gpt-6-luna \
-     --stt openai:gpt-4o-mini-transcribe
-   ```
-
-4. Optional **语音唤醒** (wake word) on the 运行 tab: the first enable downloads
-   a ~42 MB offline Chinese Vosk model (`vosk-model-small-cn-0.22`) into app
-   files; say 「小爱同学」 (or 「小爱小爱」/「嗨小爱」) to wake. It speaks
-   "在", listens to one utterance, runs it through the brain, speaks the reply
-   and returns to wake standby. Detection is fully on-device; the foreground
-   service (mic + capture) must stay running, which costs battery. The kill
-   switch also turns wake word off.
-
-5. Voice replies are spoken in Chinese by default (like a phone assistant):
-   the **语音播报** checkbox in **权限** turns system TTS on/off for replies,
-   operation results and errors. On Android the brain also keeps a rolling
-   conversation history (last 12 turns, one hour) and answers chat/questions
-   with spoken `say` text without touching the phone; built-in brain status
-   messages are localized to Chinese before they are spoken. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
-   send. Or tap **连续对话** for hands-free multi-turn voice: the mic stays
-   open, local voice-activity detection sends each utterance when you stop
-   speaking, waits for the brain's turn, then listens again (paused while the
-   brain is working or TTS is speaking; tap the button again, or tap the
-   overlay mic, to turn it off). Typed requests work too. Volume Down twice
-   within one second is the kill switch (the Android equivalent of Esc twice):
-   it drops pending commands and sends `computer.input.nack` with scope
-   `escape`.
-
-   Continuous mode uses a local RMS gate on 40 ms PCM16 chunks: 5 chunks of
-   pre-roll, 3 loud chunks to start, 20 quiet chunks (~0.8 s) to end, and a
-   30 s cap per utterance. Each utterance is buffered on the phone and sent
-   as one audio stream when it ends, so stopping mid-sentence sends nothing.
+- **Root**: detected via `su -c id`; uses `input tap/swipe`, `input text` (ASCII/digits only), and `uiautomator dump` to find and tap EditText.
+- **Shizuku**: install/start Shizuku, then tap **Root / Shizuku（可选）→ 检测/授权** in 权限. Based on [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall): `bindUserService` + AIDL `IDeviceControl` user service (shell UID 2000) reflectively creates `UiAutomation` and exposes only fixed primitives (`tap`, `swipe`, `key`, `inputText`, `hasFocusedText`, `clickAt`, `clickText`, `screenshot`) — never arbitrary shell commands. When available it also provides screenshot fallback, input/click fallback when accessibility misses nodes, and gesture fallback.
+- AccessibilityService still supplies the screen tree, AX queries and most actions.
 
 ## Safety modes
 
 | Mode | Behaviour on Android |
 | --- | --- |
-| `dry-run` | Plans only; ack carries `observed.via = "dry-run"` and the `planned` list. Nothing is posted. |
-| `background` | AccessibilityService only: node clicks, `ACTION_SET_TEXT`, scrollable-node page scroll, global actions, `open`. Pointer input is refused with `background_focus`. |
-| `drive` | Accessibility gestures (tap, long press for right/middle, swipe for drag/scroll) plus the same AX actions. Requires the consent checkbox (`drive_consent`). |
-| `guide` | Never acts; acting lines are refused with `bad_command: guide mode never acts`. |
+| `dry-run` | Plans only; ack carries `observed.via="dry-run"` and `planned`. |
+| `background` | Accessibility only: node clicks, `ACTION_SET_TEXT`, scroll, global actions, `open`; pointer input refused (`background_focus`). |
+| `drive` | Accessibility gestures (tap/long press/swipe) + AX actions, with Shizuku/root fallback; requires Drive consent. |
+| `guide` | Never acts; explains/speaks/draws only. |
 
-Confirmations (`confirm.request`) are shown as an overlay pill with a countdown;
-timeout or no overlay means deny. With **语音播报** on (default), the system TTS
-speaks `say` replies, task outcomes (when the brain did not already `say` the
-result), and user-facing errors in assistant style; the status pill shows
-`Speaking` and continuous mode waits for TTS to finish before listening again
-(so it does not transcribe its own voice). The TTS engine is configured for
-`zh-CN` when available with assistant speech audio attributes.
+Confirmations (`confirm.request`) appear as a countdown overlay pill; timeout or no overlay permission = deny. `say` is shown as a bubble (if overlay is on) and optionally spoken by system TTS.
 
 ## Protocol mapping
 
-- `session.create`: `platform: "android"` when using the embedded brain (the
-  patched brain accepts it and appends the Android prompt; a remote upstream
-  brain rejects `android`, so the app sends `"linux"` there),
-  `capabilities: ["ax.query"]` plus `["draw", "draw.visible"]` when the overlay
-  permission is granted, `confirmations` only when the overlay is attached.
-- Screen: MediaProjection → RGBA → JPEG (long edge 1280, quality 70), change
-  gated with a 24×24 sample hash and a 1 s heartbeat; binary media kind 1 with
-  the 13-byte `>BdI` header, then `media.frame.meta`.
-- Voice: 24 kHz mono PCM16, 40 ms chunks, binary media kind 2; release (or
-  the end of a continuous-mode utterance) sends `input.audio.end` with the
-  last pointer position.
-- `computer.commands`: parsed by `core/Commands.kt` (ported from
-  `clients/core/src/lines.rs`); results are `computer.command.results` with
-  `observed.via` from the protocol list (`dry-run`, `ax-press`, `ax-insert`,
-  `ax-value`, `hid-events`, `pid-events`, `noop`, `overlay`).
-- `ax.query` → `ax.result` with the foreground app's accessibility tree
-  (password fields and their children are never listed).
-- Draw lines (`box`, `circle`, `arrow`, `label`, `card`, `pen`, `answer`, …)
-  are rendered on the overlay in the coordinates of the frame they were planned
-  on; `clear` / `erase` are supported. Element drawings (`#N`) are refused
-  because this client does not advertise `ax.elements`.
+- `session.create`: embedded brain gets `platform: "android"` (remote brain gets `"linux"`); `capabilities` includes `ax.query`, plus `draw`/`draw.visible` when overlay permission is granted; `confirmations` only when overlay is attached.
+- Screen: MediaProjection or Shizuku `UiAutomation.takeScreenshot` → JPEG (long edge 1280, quality 70); binary media kind 1 with 13-byte `>BdI` header, then `media.frame.meta`.
+- Voice: 24 kHz mono PCM16, 40 ms chunks (kind 2); `input.audio.end` on release or at the end of a continuous utterance. Local RMS VAD: 5 pre-roll chunks, 3 loud chunks to start, 20 quiet chunks (~0.8 s) to end, 30 s cap.
+- Wake word: Vosk small Chinese model on 16 kHz PCM, matches 小爱同学 / 小爱小爱 / 嗨小爱; wake audio stays on-device.
+- `computer.commands`: parsed by `core/Commands.kt` (ported from `clients/core/src/lines.rs`); `observed.via` uses protocol values; `ax.query → ax.result` returns the foreground app's accessibility tree (password fields and children omitted); draw lines render on the planned frame mapping; element drawings are refused (no `ax.elements`).
+- Frame mapping ring keeps the last 512 frames; overlay chip becomes touch-through during agent gestures.
 
 ## Verification status
 
-- `./gradlew testDebugUnitTest`: 20 JVM tests pass — command grammar
-  (including all Android native commands), draw grammar, mapping/safety, embedded-brain
-  URL parsing, continuous-voice `SpeechGate` (pre-roll, click rejection,
-  silence end, 30 s cap), and a full `BrainClient`
-  protocol round-trip against an in-test RFC 6455 WebSocket server
-  (session.create/created, commands, frames, audio, results, confirmations,
-  nack, client.state, ax.result).
-- `./gradlew assembleDebug` (Chaquopy 17.2.0, Python 3.13): builds the APK
-  above; verified the APK contains `freefall_android.pyc` + the `freefall`
-  package in `app.imy`, Pillow native libs for both ABIs, and
-  websockets/httpx in the requirements bundle.
-- Embedded brain smoke test on the build machine (same `freefall_android.py`
-  bridge + same slim dependency set, Python 3.13): `start()` → brain listening
-  on `127.0.0.1` → WebSocket `session.create` (dry-run, platform linux) →
-  `session.created` → `stop()` → restart on the same port. PASS.
-- Device test on an Honor BSN-AN00 (Android, arm64): installed the APK and
-  drove the live embedded brain (DeepSeek) over WebSocket. Verified end to end
-  — natural language → planner line → client execution → `done`:
-  `alarm 08:30 "Alarm" tomorrow` (Honor clock showed `08:30 / Alarm | 只响一次`),
-  `timer 600 "tea"` (Honor clock showed the `00:10:00 / tea` timer),
-  `volume 30`, `volume up`, `flashlight on` / `flashlight off`,
-  `brightness 60` (system setting 153/255, manual mode), `call 10086` (dialer
-  opened), `url https://example.com`, `navigate "Beijing West Railway
-  Station"`, `share "hello world"`. The SMS permission row was granted from
-  the app and `sms 10086 "hello"` failed cleanly before the grant with
-  `sms_failed: SEND_SMS permission is not granted…`; an actual SMS was NOT sent
-  during testing.
-- Unsigned debug APK — sign it with your own keystore for daily use.
+- `./gradlew testDebugUnitTest`: 20 JVM tests pass — command grammar (all Android native commands), draw grammar, mapping/safety, embedded brain URL parsing, `SpeechGate` (pre-roll, click rejection, silence end, 30 s cap), and full `BrainClient` protocol round-trip against an in-test RFC 6455 WebSocket server.
+- Honor BSN-AN00 (Android 17, arm64) device tests:
+  - native commands verified: `alarm`, `timer`, `volume`, `brightness`, `flashlight`, `call`, `url`, `navigate`, `share`, `sms` (fails cleanly before permission, submits after; no real SMS sent);
+  - continuous conversation: Chinese audio from speakers → 3.8 s utterance auto-sent, transcribed, answered, back to Listening; second turn auto-captured without clicks;
+  - offline wake word: saying 「小爱同学」 → `语音唤醒：听到「小爱同学」` → TTS 「在」 → auto-listen one utterance → brain reply spoken → back to `语音唤醒已就绪`;
+  - Chinese TTS: `com.hihonor.voiceengine`, language `zho`; Chinese localized errors/results (e.g. 「尝试了10轮仍未完成，已停止」);
+  - Shizuku UserService: `Shizuku 已授权（UserService 已连接）`; in WeChat with no accessibility editable node, text input succeeded via `SHIZUKU UserService(UiAutomation)`;
+  - Not yet verified on device: Shizuku screenshot mode (no MediaProjection) and boot/unlock auto-restore on Android 17 (background microphone FGS start may be rejected — see log).
+- Signed release APK not rebuilt; GitHub Release v0.1.0 is an early build.
+
 ## Known limitations
 
-- API keys are stored in the app's private (unencrypted) SharedPreferences.
-- Push-to-talk transcription needs a hosted STT key (`openai:…`, `deepseek:asr`,
-  …); local models (`parakeet`, `whisper-local`) need `onnxruntime`, which is
-  not bundled.
-- Wake word uses the small Vosk Chinese model (~42 MB first-use download; adds
-  ~20 MB of native libs to the APK), has no low-power DSP and runs continuously
-  while armed, so expect battery use; accuracy depends on noise. Re-arm after a
-  service restart. Wake audio stays on-device; the command after waking still
-  goes to the brain's STT.
-- Voice playback uses Android's system TextToSpeech engine (Chinese voice when
-  installed). If the phone has no Chinese TTS voice/data, replies may be read
-  with the default locale or be silent; this is not a cloud neural voice.
-- The `freefall mcp` command and self-updater are not available in the app.
-- The bundled brain is upstream v0.3.0 plus the Android patch described
-  above; re-apply that patch if you re-copy `freefall-src/src/freefall` into
-  `app/src/main/python/freefall`.
-- Native commands are available in the bundled brain only; with the remote
-  (computer) brain the app sends `platform: "linux"` and no Android commands.
-- `sms` hands the text to `SmsManager` without a delivery report; the `ok`
-  result means the SMS was submitted, not delivered. Messages are limited to
-  1000 characters and phone numbers are validated (`[0-9+*#()\- ]`, at least
-  two digits).
-- Continuous mode runs voice-activity detection on-device with a fixed RMS floor
-  (adapting to steady background noise); it has no echo cancellation, so a very
-  noisy room can trigger empty utterances (the brain answers "No speech heard"
-  and listening resumes), and a ~0.8 s pause splits one sentence into two turns.
-  It is not the upstream realtime Live mode: replies arrive as `say` text (with
-  optional TTS), not streaming audio.
-- `brightness` is written before switching to manual mode because some ROMs
-  (Honor/Huawei) restore their own slider value when the mode changes.
-- Notification actions are separate: **暂停** stops continuous voice/wake word/TTS and drops pending commands but keeps the service and brain session alive (notification switches to **继续 / 停止**); **继续** restores the previous voice mode; **停止** exits the foreground service (and disables the saved wake toggle).
-- The desktop floating capsule is hidden by default: after starting there is no on-screen status/mic/stop button, only the required foreground notification. Enable **显示桌面悬浮胶囊** in the 权限 tab to show it live. Speech bubbles, confirmations and drawings still use the overlay permission; voice wake word and Volume Down ×2 work without the chip.
-- Background keep-alive (GKD-style): the agent runs as a sticky foreground
-  notification, survives swiping the task away (`stopWithTask=false` +
-  `onTaskRemoved`), and holds a `PARTIAL_WAKE_LOCK` while continuous voice or
-  wake word is armed so screen-off listening works. The 权限 tab has **后台保活
-  （忽略电池优化）** (ignore battery optimizations) and **自启动 / 后台活动**
-  (opens Honor/Huawei app-launch manager) rows; the wake-word toggle is
-  remembered and resumes on the next agent start. On Honor/Huawei set Freehand
-  to manual management with auto-start/background activity allowed.
-  MediaProjection consent still cannot be restored after a reboot or process
-  kill without reopening the app once (unlike GKD, which needs no capture token).
-- Optional Root / Shizuku fallback: on a rooted phone (`su`) or with Shizuku
-  installed and permission granted (tap **检测/授权** on the **Root / Shizuku**
-  row in the 权限 tab), text input falls back to `uiautomator dump` + `input
-  tap` + `input text` (printable ASCII/digits only) and failed accessibility
-  gestures fall back to `input tap/swipe`. The accessibility service is still
-  used for screen frames/AX/native commands. Shizuku follows
-  colonelpanic8/freefall's Android design: `dev.rikka.shizuku:api/provider:13.1.5`
-  with `bindUserService` + an AIDL user service (shell UID 2000) that creates
-  `UiAutomation` reflectively and exposes fixed text/key/tap/swipe primitives
-  (`ACTION_SET_TEXT` / `KeyEvent` / `injectInputEvent`). `gradle.properties`
-  sets `android.useAndroidX=true` for the `androidx.annotation` transitive.
-- Keyboard-overlay guard: when a tap falls inside the IME window (the model cannot see the Baidu keyboard in the frame), the client clicks the underlying app node via accessibility/UiAutomation (e.g. WeChat's 发送 button) or hides the IME and retries, instead of hitting the keyboard's voice key.
-- Typing no longer needs the model's input-box coordinates: `type` locates the focused/editable node (or an input-like candidate by hint/description) across all interactive windows and uses `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`; if no editable node is exposed, it falls back to clicking on-screen keyboard keys through accessibility (ASCII/digits only).
-- On Android the planner is told to use `open "App"` (e.g. `open "短信"`) instead
-  of hunting for Home-screen icons; if 5 turns in a row change nothing on screen
-  the run stops as stuck instead of repeating the same clicks until max_turns.
-- The frame mapping ring keeps the last 512 frames (about 50 s at max capture
-  rate) so a model's planning frame is still resolvable after slow model calls;
-  the status chip becomes touch-through while the agent dispatches a gesture
-  so it cannot steal the tap or toggle continuous mode.
-- The `timer` / `alarm` system UI behaviour depends on the clock app; Honor
-  saves them silently (`EXTRA_SKIP_UI=true`).
+- API keys are stored in plain private SharedPreferences.
+- Screen understanding relies on a cloud multimodal model (vision + network); `FLAG_SECURE` screens capture blank; no offline OCR.
+- STT needs a hosted key (`openai:…`, `deepseek:asr`, …); local `parakeet`/`whisper-local` would need unbundled `onnxruntime`.
+- Wake word uses the small Vosk Chinese model (~42 MB first download), accuracy depends on noise, no low-power DSP, continuous arming costs battery; re-arm after a service restart (auto-restore depends on Android background rules); commands after waking still use brain STT.
+- System TTS depends on an installed Chinese voice; not a cloud neural voice.
+- Keep-alive: Honor/Huawei need manual auto-start/background permissions and ignored battery optimizations; after reboot/process kill MediaProjection consent is lost and the agent must be started again; Android 14+ background microphone FGS restrictions may block boot auto-restore.
+- Continuous mode has no echo cancellation; noisy rooms can trigger empty utterances; a ~0.8 s pause splits a sentence in two.
+- If another app such as GKD takes over accessibility and disables Freehand's service, Volume Down shortcuts and AX actions stop working; keep both enabled. Notification pause/stop works without accessibility.
+- Root `input text` is ASCII/digits only; Unicode needs Shizuku UiAutomation or accessibility/paste.
+- No `freefall mcp` command or self-updater; remote brain lacks Android native commands.
+- Updating `app/src/main/python/freefall` from `freefall-src/src/freefall` requires re-applying Android patches to `brain/loop.py`, `brain/prompt.py`, `commands.py`, `platforms.py`, `safety/gate.py`, `server/session.py`.
+- `sms` has no delivery receipt (1000-char limit); `brightness` writes value before manual mode; `timer`/`alarm` UI depends on the clock app; `open` aliases cover common system apps only.
+- Fixed issues worth knowing: 512-frame mapping ring avoids `no_frame_mapping`; planner told to use `open "App"` instead of launcher clicks; 5 no-change turns stop as `stuck`; IME-covered taps click the underlying control; desktop chip hidden by default with a 权限 toggle.
 
 ## Layout
 
 ```
+app/src/main/aidl/run/freefall/android/IDeviceControl.aidl  Shizuku user-service primitives
 app/src/main/java/run/freefall/android/
   core/BrainClient.kt      WebSocket protocol client (OkHttp)
-  core/Commands.kt         command grammar (ported from lines.rs)
+  core/Commands.kt         command grammar (port of lines.rs)
   core/Draw.kt             draw-line grammar
-  core/Mapping.kt          frame px ↔ screen px
+  core/Mapping.kt          frame px ↔ screen px + 512-frame ring
   core/Media.kt            binary media header
-  core/Safety.kt           mode gate + kill switch
-  core/Endpoint.kt         brain WebSocket URL → host/port (embedded brain check)
-  Executor.kt              command execution per mode
-  EmbeddedBrain.kt         starts/stops the bundled Python brain (Chaquopy)
-  FreefallService.kt       foreground service: session, queue, capture, PTT
-  FreefallAccessibilityService.kt  AX tree, gestures, global actions, open
-  OverlayController.kt     chip / bubble / confirm pill / drawing layer
-  ScreenCapture.kt         MediaProjection → JPEG frames
-  VoiceRecorder.kt         24 kHz PCM16 push-to-talk
+  core/Safety.kt           mode gate
+  core/Endpoint.kt         brain URL parsing
   core/SpeechGate.kt       on-device VAD for continuous conversation
-  MainActivity.kt          settings, permissions, PTT, typed input, log
+  Executor.kt              command execution per mode
+  EmbeddedBrain.kt         starts/stops bundled Python brain (Chaquopy)
+  FreefallService.kt       foreground service: session, queue, capture, voice, TTS, pause/resume/stop
+  FreefallAccessibilityService.kt  AX tree, gestures, input, IME overlay guard, `open`
+  DeviceControlService.kt  Shizuku user service (shell UID 2000, UiAutomation input/screenshot)
+  ShizukuUserService.kt    Shizuku AIDL binding/helpers
+  PrivilegedShell.kt       Root/Shizuku facade and status
+  WakeWordEngine.kt        offline Vosk wake word (download/unzip/listen)
+  WakeBootReceiver.kt      boot/unlock/update wake restore attempt
+  OverlayController.kt     optional chip / bubble / confirm pill / drawing layer
+  ScreenCapture.kt         MediaProjection → JPEG frames
+  VoiceRecorder.kt         24 kHz PCM16 recorder
+  MainActivity.kt          four tabs + permissions/keep-alive/chip toggle
+app/src/main/python/freefall/  upstream package + Android patches
+app/src/main/python/freefall_android.py  Kotlin↔Python bridge
 ```
