@@ -112,7 +112,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home \
   - 中文 TTS：`com.hihonor.voiceengine` 语言 `zho`；错误/结果中文播报（如“尝试了10轮仍未完成，已停止”“操作失败或被拒绝，任务已停止”）；
   - Shizuku UserService：实测 `Shizuku 已授权（UserService 已连接）`，微信无无障碍节点时通过 `SHIZUKU UserService(UiAutomation)` 输入文本成功；
   - 20 个 JVM 单测之外未覆盖：Shizuku 截图模式（无 MediaProjection）与开机/解锁自动恢复在 Android 17 上未完成真机验证（后台启动麦克风 FGS 可能被系统拒绝，见日志）。
-- 已发布 signed release APK `v0.2.0`（含离线唤醒、Shizuku UserService、中文播报与后台保活等功能）。
+- 已发布 signed release APK `v0.3.0`（含离线唤醒、Shizuku UserService、中文播报与后台保活等功能）。
 
 ## 已知限制
 
