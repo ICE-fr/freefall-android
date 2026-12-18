@@ -517,6 +517,8 @@ class Brain:
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self._no_change_turns = 0  # Android: turns in a row whose actions changed nothing on screen
+        self._same_click_streak = 0  # Android: identical single-click turns even while frames animate
+        self._prev_same_click: list[str] = []
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -2051,6 +2053,24 @@ class Brain:
                 "skipped."
             )
         if resolve_platform(self.cfg.platform) == "android":
+            is_click = len(acts) == 1 and acts[0].startswith("click ")
+            same_click = is_click and acts == self._prev_same_click
+            if same_click:
+                self._same_click_streak += 1
+            else:
+                self._same_click_streak = 0
+            self._prev_same_click = list(acts) if is_click else []
+            if moved and same_click:
+                if self._same_click_streak >= 4:
+                    result.status = "stuck"
+                    result.error = "同一位置连续点击多轮但屏幕仍在变化（如相机预览），已停止"
+                    return True
+                if self._same_click_streak == 2:
+                    self.feedback.append(
+                        "You clicked the exact same point 3 turns in a row while the screen keeps changing on its own "
+                        "(for example a camera viewfinder). If that click already worked (e.g. a photo was taken), stop "
+                        "clicking it and do the next step; otherwise try a different target or say what is blocking you."
+                    )
             if moved:
                 self._no_change_turns = 0
             else:
