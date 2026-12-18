@@ -2,12 +2,14 @@ name: Android build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -17,13 +19,60 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Test the embedded brain
+        env:
+          PYTHONPATH: app/src/main/python
+        run: |
+          python -m pip install -r app/requirements.txt
+          python -m unittest discover -s tests -v
       - name: Build and test
         run: |
-          chmod +x gradlew
           export FREEHAND_BUILD_PYTHON="$(command -v python3.13)"
           ./gradlew :app:assembleDebug :app:testDebugUnitTest --stacktrace
+      - name: Verify APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/freehand-english.apk
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$tools/apksigner" verify --verbose --print-certs dist/freehand-english.apk
+          badging="$("$tools/aapt" dump badging dist/freehand-english.apk)"
+          grep -F "package: name='run.freefall.android'" <<< "$badging"
+          grep -E "^native-code:.*'arm64-v8a'" <<< "$badging"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            grep -F "versionName='${GITHUB_REF_NAME#v}'" <<< "$badging"
+          fi
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("dist/freehand-english.apk") as apk:
+              assert apk.testzip() is None, "damaged APK"
+              names = set(apk.namelist())
+              for name in ("libvosk.so", "libpython3.13.so"):
+                  assert f"lib/arm64-v8a/{name}" in names, name
+              assert any(n.startswith("assets/chaquopy/requirements-arm64-v8a.") for n in names), "missing arm64 Python requirements"
+          PY
+          (cd dist && sha256sum freehand-english.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: freehand-english-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: freehand-english
+          path: dist/
           if-no-files-found: error
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: freehand-english
+          path: dist
+      - name: Publish verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Freehand $GITHUB_REF_NAME English preview" \
+            --notes "CI-verified APK for Android 10+ on ARM64 and x86_64. English interface, offline wake word, speech recognition through the configured brain, and Android English text-to-speech. This preview is debug-signed and may require a clean install if you have an APK signed with a different key. Physical device testing is pending." \
+            dist/freehand-english.apk dist/SHA256SUMS

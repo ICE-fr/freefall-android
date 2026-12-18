@@ -1,0 +1,4 @@
+# Pillow 11.0.0 has Chaquopy CPython 3.13 wheels for arm64-v8a and x86_64.
+pillow==11.0.0
+websockets==15.0.1
+httpx==0.29.0

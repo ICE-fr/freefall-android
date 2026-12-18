@@ -66,9 +66,7 @@ chaquopy {
         version = "3.13"
         buildPython(System.getenv("FREEHAND_BUILD_PYTHON") ?: "python3.13")
         pip {
-            install("pillow==11.0.0")
-            install("websockets==15.0.1")
-            install("httpx==0.29.0")
+            install("-r", project.file("requirements.txt").absolutePath)
         }
     }
 }
