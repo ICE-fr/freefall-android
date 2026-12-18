@@ -250,6 +250,14 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- Optional Root / Shizuku fallback: on a rooted phone (`su`) or with Shizuku
+  installed and permission granted (tap **检测/授权** on the **Root / Shizuku**
+  row in the 权限 tab), text input falls back to `uiautomator dump` + `input
+  tap` + `input text` (printable ASCII/digits only) and failed accessibility
+  gestures fall back to `input tap/swipe`. The accessibility service is still
+  used for screen frames/AX/native commands. Shizuku uses
+  `dev.rikka.shizuku:api/provider:12.2.0` (which is why `gradle.properties`
+  sets `android.useAndroidX=true` for the `androidx.annotation` transitive).
 - Typing no longer needs the model's input-box coordinates: `type` locates the focused/editable node (or an input-like candidate by hint/description) across all interactive windows and uses `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`; if no editable node is exposed, it falls back to clicking on-screen keyboard keys through accessibility (ASCII/digits only).
 - On Android the planner is told to use `open "App"` (e.g. `open "短信"`) instead
   of hunting for Home-screen icons; if 5 turns in a row change nothing on screen

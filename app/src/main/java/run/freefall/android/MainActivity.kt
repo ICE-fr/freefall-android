@@ -27,6 +27,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import rikka.shizuku.Shizuku
 import run.freefall.android.core.Mode
 
 /**
@@ -41,6 +42,7 @@ class MainActivity : Activity(), AgentBus.Listener {
         private const val REQ_MIC = 1002
         private const val REQ_NOTIF = 1003
         private const val REQ_SMS = 1004
+        private const val REQ_SHIZUKU = 3001
 
         private val BG = Color.parseColor("#0B0D12")
         private val CARD = Color.parseColor("#151924")
@@ -94,6 +96,13 @@ class MainActivity : Activity(), AgentBus.Listener {
     private var selectedTab = 0
     private val permStatus = HashMap<String, TextView>()
     private val logBuffer = StringBuilder()
+    private val shizukuListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == REQ_SHIZUKU) {
+            val ok = grantResult == PackageManager.PERMISSION_GRANTED
+            AgentBus.log(if (ok) "Shizuku 已授权" else "Shizuku 授权被拒绝")
+            runOnUiThread { updatePerms() }
+        }
+    }
 
     private val dp get() = resources.displayMetrics.density
 
@@ -145,10 +154,12 @@ class MainActivity : Activity(), AgentBus.Listener {
     override fun onResume() {
         super.onResume()
         AgentBus.addListener(this)
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuListener) }
         updatePerms()
     }
 
     override fun onPause() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuListener) }
         AgentBus.removeListener(this)
         prefs.brainUrl = urlInput.text.toString()
         saveBrainSettings()
@@ -546,6 +557,35 @@ class MainActivity : Activity(), AgentBus.Listener {
                     startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 }
             })
+            addView(permRow(
+                "priv",
+                "Root / Shizuku（可选）",
+                "有 Root 或运行 Shizuku 并授权时，用 shell 的 uiautomator / input 作为输入与手势兜底",
+                "检测/授权",
+            ) {
+                Thread {
+                    val mode = PrivilegedShell.mode(true)
+                    val alive = mode == PrivilegedShell.Mode.NONE && PrivilegedShell.shizukuAlive()
+                    val st = PrivilegedShell.statusText(this@MainActivity)
+                    runOnUiThread {
+                        when {
+                            mode != PrivilegedShell.Mode.NONE -> {
+                                AgentBus.log("高级输入：$st")
+                                toast(st)
+                            }
+                            alive -> {
+                                toast("请在 Shizuku 弹窗中允许 Freehand")
+                                runCatching { Shizuku.requestPermission(REQ_SHIZUKU) }
+                            }
+                            else -> {
+                                toast("未检测到 Root 或 Shizuku 服务")
+                                AgentBus.log("高级输入：未检测到 Root 或 Shizuku")
+                            }
+                        }
+                        updatePerms()
+                    }
+                }.apply { isDaemon = true; start() }
+            })
             addView(textView("闹钟、计时器、拨号、网址、导航、分享、音量、手电筒不需要额外权限。", 11f, MUTED).apply {
                 setPadding(0, d(8), 0, 0)
             })
@@ -689,6 +729,28 @@ class MainActivity : Activity(), AgentBus.Listener {
         val notifOk = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         setPerm("notif", notifOk, optionalMissing = true)
+        Thread {
+            val priv = PrivilegedShell.mode()
+            val alive = priv == PrivilegedShell.Mode.NONE && PrivilegedShell.shizukuAlive()
+            runOnUiThread {
+                permStatus["priv"]?.let { s ->
+                    when (priv) {
+                        PrivilegedShell.Mode.ROOT -> {
+                            s.text = "✓ 已启用（Root）"
+                            s.setTextColor(OK_GREEN)
+                        }
+                        PrivilegedShell.Mode.SHIZUKU -> {
+                            s.text = "✓ 已启用（Shizuku）"
+                            s.setTextColor(OK_GREEN)
+                        }
+                        PrivilegedShell.Mode.NONE -> {
+                            s.text = if (alive) "Shizuku 运行中（未授权）" else "未检测到（可选）"
+                            s.setTextColor(MUTED)
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

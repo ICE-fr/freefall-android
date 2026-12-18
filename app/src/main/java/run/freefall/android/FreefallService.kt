@@ -360,6 +360,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
 
         running = true
+        Thread { AgentBus.log("高级输入：${PrivilegedShell.statusText(this)}") }.apply { isDaemon = true; start() }
         AgentBus.update {
             AgentBus.State(running = true, label = "Idle", detail = null, session = null, info = null, error = null)
         }

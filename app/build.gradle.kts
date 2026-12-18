@@ -72,6 +72,9 @@ chaquopy {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Optional privileged shell (input / uiautomator) when Shizuku is running.
+    implementation("dev.rikka.shizuku:api:12.2.0")
+    implementation("dev.rikka.shizuku:provider:12.2.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

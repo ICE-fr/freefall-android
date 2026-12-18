@@ -273,6 +273,10 @@ class FreefallAccessibilityService : AccessibilityService() {
         val node = waitForEditable(450)
         if (node != null) {
             if (writeNodeText(node, text, focused = true)) return true
+            if (PrivilegedShell.inputText(text)) {
+                AgentBus.log("输入：无障碍写入失败，改用 ${PrivilegedShell.mode()} 的 input text")
+                return true
+            }
             if (typeViaImeKeys(text)) return true
             return false
         }
@@ -296,8 +300,13 @@ class FreefallAccessibilityService : AccessibilityService() {
             if (typeViaImeKeys(text)) return true
         }
         if (typeViaImeKeys(text)) return true
+        if (PrivilegedShell.mode() != PrivilegedShell.Mode.NONE && PrivilegedShell.typeTextViaUi(text)) {
+            AgentBus.log("输入：无障碍找不到可编辑节点，已用 ${PrivilegedShell.mode()} + uiautomator/input 输入")
+            return true
+        }
         AgentBus.log(
-            "输入失败：未找到可编辑输入框（窗口数=${windowRoots().size}，候选=${candidates.size}，窗口=${describeWindows()}）",
+            "输入失败：未找到可编辑输入框（窗口数=${windowRoots().size}，候选=${candidates.size}，窗口=${describeWindows()}，" +
+                "特权=${PrivilegedShell.mode()}）",
         )
         return false
     }
@@ -468,7 +477,14 @@ class FreefallAccessibilityService : AccessibilityService() {
     fun gestureTap(x: Float, y: Float, count: Int = 1, durationMs: Long = 45): Boolean {
         for (i in 0 until count.coerceIn(1, 3)) {
             val path = Path().apply { moveTo(x, y) }
-            if (!gesture(path, durationMs.coerceAtLeast(1))) return false
+            if (!gesture(path, durationMs.coerceAtLeast(1))) {
+                val fallback = if (durationMs >= 400) {
+                    PrivilegedShell.swipe(x.toInt(), y.toInt(), x.toInt(), y.toInt(), durationMs)
+                } else {
+                    PrivilegedShell.tap(x.toInt(), y.toInt())
+                }
+                if (!fallback) return false
+            }
             if (i + 1 < count) Thread.sleep(90)
         }
         return true
@@ -479,7 +495,8 @@ class FreefallAccessibilityService : AccessibilityService() {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        return gesture(path, durationMs.coerceAtLeast(40))
+        return gesture(path, durationMs.coerceAtLeast(40)) ||
+            PrivilegedShell.swipe(x1.toInt(), y1.toInt(), x2.toInt(), y2.toInt(), durationMs.coerceAtLeast(40))
     }
 
     private fun gesture(path: Path, durationMs: Long): Boolean {
