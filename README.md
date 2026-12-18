@@ -1,6 +1,6 @@
-# Freefall for Android
+# Freehand
 
-Android app for [Freefall](https://github.com/walidboulanouar/freefall) — the
+Android app (Freehand) for [Freefall](https://github.com/walidboulanouar/freefall) — the
 voice + screen agent that is macOS-only upstream. The APK bundles **both**:
 
 - the **client**: screen and push-to-talk streaming, AccessibilityService
@@ -87,7 +87,7 @@ The app has four bottom tabs:
 - **日志** — the live client/brain log.
 
 1. Install the APK and in the **权限** tab grant: microphone, overlay (悬浮窗),
-   the Freefall accessibility service, notifications (optional), and SMS /
+   the Freehand accessibility service, notifications (optional), and SMS /
    modify system settings if you use the `sms` / `brightness` commands.
 
 2. In the **设置** tab keep **在手机内运行 brain** checked (default) and

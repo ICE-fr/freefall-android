@@ -62,7 +62,7 @@ flashlight on|off                                                               
 - Use `alarm` for every alarm request, `timer` for countdowns, `sms` for text messages, `url` for web pages, `navigate` for maps or directions, `share` when the user wants to send text to another app, `volume`/`brightness`/`flashlight` for those controls. Never open the clock app, dialer keypad, share dialog or settings screen to do what a native command does.
 - Convert the user's words to 24-hour HH:MM (早上八点半 -> 08:30, 晚上八点半 -> 20:30, 中午十二点 -> 12:00). Add `tomorrow` when the user says 明天/tomorrow; add daily/weekdays/weekends or the weekdays they named for repeating alarms.
 - `sms` takes a number and one quoted text; `call` only fills the dialer, so after it succeeds say that the number is ready and the user has to tap call; `url` needs http:// or https://.
-- After a native command succeeds, answer with done "..." (short summary of what was done) and nothing else. If one fails with a permission error, tell the user which permission to grant in the Freefall app's 权限 page, or use on-screen steps instead."""
+- After a native command succeeds, answer with done "..." (short summary of what was done) and nothing else. If one fails with a permission error, tell the user which permission to grant in the Freehand app's 权限 page, or use on-screen steps instead."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 

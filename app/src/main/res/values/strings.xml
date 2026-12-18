@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Freefall</string>
-    <string name="accessibility_service_label">Freefall 屏幕代理</string>
-    <string name="accessibility_service_description">Freefall 通过无障碍服务读取当前应用界面并执行点击、输入、滚动等操作（与 macOS 版的辅助功能权限对应）。密码框内容永远不会被读取。音量下键连按两次可立即停止。</string>
+    <string name="app_name">Freehand</string>
+    <string name="accessibility_service_label">Freehand 屏幕代理</string>
+    <string name="accessibility_service_description">Freehand 通过无障碍服务读取当前应用界面并执行点击、输入、滚动等操作（与 macOS 版的辅助功能权限对应）。密码框内容永远不会被读取。音量下键连按两次可立即停止。</string>
 </resources>

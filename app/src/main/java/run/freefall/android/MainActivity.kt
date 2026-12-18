@@ -30,7 +30,7 @@ import android.widget.Toast
 import run.freefall.android.core.Mode
 
 /**
- * Freefall for Android: the app is split into four tabs — Run (status,
+ * Freehand (the Android port of Freefall): the app is split into four tabs — Run (status,
  * start/stop, push-to-talk and typed input), Settings (brain, models, keys),
  * Safety (mode, consent, permissions) and Log. The agent itself runs in
  * [FreefallService] as a foreground service.
@@ -181,7 +181,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             setPadding(d(18), d(16), d(18), d(12))
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(textView("Freefall", 24f, TEXT, bold = true))
+        titles.addView(textView("Freehand", 24f, TEXT, bold = true))
         headerSub = textView(TAB_SUBS[0], 12f, MUTED)
         titles.addView(headerSub)
         header.addView(titles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))

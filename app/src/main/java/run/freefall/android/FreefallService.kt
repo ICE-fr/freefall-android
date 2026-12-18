@@ -751,7 +751,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "Freefall 代理", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(CHANNEL, "Freehand 代理", NotificationManager.IMPORTANCE_LOW)
             ch.description = "屏幕/语音代理运行状态"
             ch.setShowBadge(false)
             nm.createNotificationChannel(ch)
@@ -767,7 +767,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Freefall")
+            .setContentTitle("Freehand")
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)

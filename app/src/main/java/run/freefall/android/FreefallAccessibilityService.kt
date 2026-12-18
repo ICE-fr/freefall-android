@@ -541,7 +541,7 @@ class FreefallAccessibilityService : AccessibilityService() {
     @Throws(BadOpen::class)
     fun sendSms(number: String, text: String): JSONObject {
         if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            throw BadOpen("SEND_SMS permission is not granted; grant 短信 in the Freefall app's 权限 page")
+            throw BadOpen("SEND_SMS permission is not granted; grant 短信 in the Freehand app's 权限 page")
         }
         try {
             @Suppress("DEPRECATION")
