@@ -5,7 +5,7 @@ English · [中文](README.zh-CN.md)
 Android app (Freehand) for [Freefall](https://github.com/walidboulanouar/freefall) — the
 voice + screen agent that is macOS-only upstream. The APK bundles **both**:
 
-- the **client**: screen and push-to-talk streaming, AccessibilityService
+- the **client**: screen and push-to-talk/continuous-voice streaming, AccessibilityService
   execution of `computer.commands`, and the companion overlay (status chip,
   `say` bubble, confirmation pill, drawings);
 - the **server (brain)**: the unmodified upstream Python `freefall serve`
@@ -16,7 +16,7 @@ voice + screen agent that is macOS-only upstream. The APK bundles **both**:
 ┌─────────────────────────────── one APK ───────────────────────────────┐
 │ FreefallService (Kotlin)              EmbeddedBrain (Python 3.13)      │
 │ MediaProjection → JPEG ──┐            freefall.server (upstream)       │
-│ 24 kHz PCM16 mic (PTT) ──┼─ WebSocket ─▶ planner / decider / gate      │
+│ 24 kHz PCM16 mic (PTT/连续)┼─ WebSocket ─▶ planner / decider / gate      │
 │ AccessibilityService ◀───┘ ws://127.0.0.1:8765/v1/session             │
 │ Overlay (chip/draw/confirm) ◀───── say / label / confirm / commands    │
 └────────────────────────────────────────────────────────────────────────┘
@@ -133,9 +133,19 @@ The app has four bottom tabs:
    ```
 
 4. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
-   send. Typed requests work too. Volume Down twice within one second is the
-   kill switch (the Android equivalent of Esc twice): it drops pending commands
-   and sends `computer.input.nack` with scope `escape`.
+   send. Or tap **连续对话** for hands-free multi-turn voice: the mic stays
+   open, local voice-activity detection sends each utterance when you stop
+   speaking, waits for the brain's turn, then listens again (paused while the
+   brain is working or TTS is speaking; tap the button again, or tap the
+   overlay mic, to turn it off). Typed requests work too. Volume Down twice
+   within one second is the kill switch (the Android equivalent of Esc twice):
+   it drops pending commands and sends `computer.input.nack` with scope
+   `escape`.
+
+   Continuous mode uses a local RMS gate on 40 ms PCM16 chunks: 5 chunks of
+   pre-roll, 3 loud chunks to start, 20 quiet chunks (~0.8 s) to end, and a
+   30 s cap per utterance. Each utterance is buffered on the phone and sent
+   as one audio stream when it ends, so stopping mid-sentence sends nothing.
 
 ## Safety modes
 
@@ -160,8 +170,9 @@ spoken with the system TTS.
 - Screen: MediaProjection → RGBA → JPEG (long edge 1280, quality 70), change
   gated with a 24×24 sample hash and a 1 s heartbeat; binary media kind 1 with
   the 13-byte `>BdI` header, then `media.frame.meta`.
-- Voice: 24 kHz mono PCM16, 40 ms chunks, binary media kind 2; release sends
-  `input.audio.end` with the last pointer position.
+- Voice: 24 kHz mono PCM16, 40 ms chunks, binary media kind 2; release (or
+  the end of a continuous-mode utterance) sends `input.audio.end` with the
+  last pointer position.
 - `computer.commands`: parsed by `core/Commands.kt` (ported from
   `clients/core/src/lines.rs`); results are `computer.command.results` with
   `observed.via` from the protocol list (`dry-run`, `ax-press`, `ax-insert`,
@@ -175,9 +186,10 @@ spoken with the system TTS.
 
 ## Verification status
 
-- `./gradlew testDebugUnitTest`: 16 JVM tests pass — command grammar
+- `./gradlew testDebugUnitTest`: 20 JVM tests pass — command grammar
   (including all Android native commands), draw grammar, mapping/safety, embedded-brain
-  URL parsing, and a full `BrainClient`
+  URL parsing, continuous-voice `SpeechGate` (pre-roll, click rejection,
+  silence end, 30 s cap), and a full `BrainClient`
   protocol round-trip against an in-test RFC 6455 WebSocket server
   (session.create/created, commands, frames, audio, results, confirmations,
   nack, client.state, ax.result).
@@ -218,6 +230,12 @@ spoken with the system TTS.
   result means the SMS was submitted, not delivered. Messages are limited to
   1000 characters and phone numbers are validated (`[0-9+*#()\- ]`, at least
   two digits).
+- Continuous mode runs voice-activity detection on-device with a fixed RMS floor
+  (adapting to steady background noise); it has no echo cancellation, so a very
+  noisy room can trigger empty utterances (the brain answers "No speech heard"
+  and listening resumes), and a ~0.8 s pause splits one sentence into two turns.
+  It is not the upstream realtime Live mode: replies arrive as `say` text (with
+  optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
 - The `timer` / `alarm` system UI behaviour depends on the clock app; Honor
@@ -241,5 +259,6 @@ app/src/main/java/run/freefall/android/
   OverlayController.kt     chip / bubble / confirm pill / drawing layer
   ScreenCapture.kt         MediaProjection → JPEG frames
   VoiceRecorder.kt         24 kHz PCM16 push-to-talk
+  core/SpeechGate.kt       on-device VAD for continuous conversation
   MainActivity.kt          settings, permissions, PTT, typed input, log
 ```

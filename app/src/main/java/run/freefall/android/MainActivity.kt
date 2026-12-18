@@ -75,6 +75,7 @@ class MainActivity : Activity(), AgentBus.Listener {
     private lateinit var startBtn: TextView
     private lateinit var stopBtn: TextView
     private lateinit var pttBtn: TextView
+    private lateinit var continuousBtn: TextView
     private lateinit var input: EditText
     private lateinit var sendBtn: TextView
     private lateinit var embeddedCheck: CheckBox
@@ -320,6 +321,24 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(pttBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = d(8)
             })
+            continuousBtn = action("连续对话：关", Color.parseColor("#1B2436"), TEXT, BORDER).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setOnClickListener {
+                    val svc = FreefallService.instance
+                    if (svc == null || !AgentBus.state.running) {
+                        AgentBus.log("请先启动代理")
+                        return@setOnClickListener
+                    }
+                    if (AgentBus.state.continuous) svc.stopContinuous() else svc.startContinuous()
+                }
+            }
+            addView(continuousBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(8)
+            })
+            addView(textView("连续对话开启后不用按住：检测到你说话就开始听，停顿后自动发给 brain，回复完自动继续听；再点一次关闭。", 11f, MUTED).apply {
+                setPadding(d(2), d(6), d(2), 0)
+                setLineSpacing(0f, 1.25f)
+            })
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -349,7 +368,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(textView(
                 "1. 在「设置」配置 Brain 与模型 Key；\n" +
                     "2. 在「权限」选择安全模式，授权麦克风、悬浮窗、无障碍，以及短信/修改系统设置（按需）；\n" +
-                    "3. 回到这里点「开始（授权录屏）」，然后按住说话或输入请求。\n" +
+                    "3. 回到这里点「开始（授权录屏）」，然后按住说话、开启连续对话，或输入请求。\n" +
                     "支持的原生命令：闹钟、计时器、短信、拨号、网址、导航、分享、音量、亮度、手电筒。",
                 12f, MUTED,
             ).apply {
@@ -785,6 +804,11 @@ class MainActivity : Activity(), AgentBus.Listener {
         startBtn.alpha = if (state.running) 0.45f else 1f
         stopBtn.alpha = if (state.running) 1f else 0.45f
         pttBtn.alpha = if (state.running) 1f else 0.55f
+        continuousBtn.alpha = if (state.running) 1f else 0.55f
+        continuousBtn.isEnabled = state.running
+        continuousBtn.text = if (state.continuous) "连续对话：开（直接说话，点击关闭）" else "连续对话：关（自动检测说话并发送）"
+        continuousBtn.setTextColor(if (state.continuous) Color.WHITE else TEXT)
+        continuousBtn.background = rounded(if (state.continuous) ACCENT_SOFT else Color.parseColor("#1B2436"), 12f, if (state.continuous) ACCENT else BORDER)
         input.isEnabled = state.running
         sendBtn.alpha = if (state.running) 1f else 0.45f
     }

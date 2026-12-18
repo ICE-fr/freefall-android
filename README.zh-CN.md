@@ -4,14 +4,14 @@
 
 Freehand 是 [Freefall](https://github.com/walidboulanouar/freefall) 的 Android 版应用。Freefall 是仅支持 macOS 的语音 + 屏幕代理（Mac 版仍叫 Freefall）。这个 APK 同时打包了**两端**：
 
-- **客户端**：屏幕与按住说话（PTT）流式传输、通过 AccessibilityService 执行 `computer.commands`，以及配套悬浮层（状态胶囊、`say` 气泡、确认条、绘图）；
+- **客户端**：屏幕与按住说话（PTT）/ 连续对话流式传输、通过 AccessibilityService 执行 `computer.commands`，以及配套悬浮层（状态胶囊、`say` 气泡、确认条、绘图）；
 - **服务端（brain）**：上游原版 Python `freefall serve` 包（v0.3.0，MIT）加上少量 Android 补丁，由 Chaquopy（Python 3.13）在应用内运行，监听 `127.0.0.1:8765`。不需要电脑。
 
 ```
 ┌─────────────────────────────── one APK ───────────────────────────────┐
 │ FreefallService (Kotlin)              EmbeddedBrain (Python 3.13)      │
 │ MediaProjection → JPEG ──┐            freefall.server (upstream)       │
-│ 24 kHz PCM16 mic (PTT) ──┼─ WebSocket ─▶ planner / decider / gate      │
+│ 24 kHz PCM16 mic (PTT/连续)┼─ WebSocket ─▶ planner / decider / gate      │
 │ AccessibilityService ◀───┘ ws://127.0.0.1:8765/v1/session             │
 │ Overlay (chip/draw/confirm) ◀───── say / label / confirm / commands    │
 └────────────────────────────────────────────────────────────────────────┘
@@ -63,7 +63,7 @@ Python 部分位于 `app/src/main/python/`：
 
 应用分为四个底部 Tab：
 
-- **运行** —— 实时状态、开始/停止、按住说话按钮、文字输入框；
+- **运行** —— 实时状态、开始/停止、按住说话按钮、连续对话开关、文字输入框；
 - **设置** —— Brain 地址、内置 brain 开关、planner/decider/stt 与 API Key；
 - **权限** —— 安全模式、Drive 同意开关、确认开关、TTS，以及权限清单（麦克风、悬浮窗、无障碍、短信、修改系统设置、通知）；
 - **日志** —— 实时客户端/brain 日志。
@@ -93,7 +93,9 @@ Python 部分位于 `app/src/main/python/`：
      --stt openai:gpt-4o-mini-transcribe
    ```
 
-4. 按住 **按住说话**（应用内或悬浮胶囊上）说话，松开发送；也可以直接打字输入。一秒内连按两次音量下键是急停开关（相当于 Android 版的连按两次 Esc）：它会丢弃待执行命令，并发送 scope 为 `escape` 的 `computer.input.nack`。
+4. 按住 **按住说话**（应用内或悬浮胶囊上）说话，松开发送；也可以点 **连续对话** 进入免按键多轮对话：麦克风保持录音，本地语音活动检测在你停顿后自动发送这一句，等 brain 处理完（并等 TTS 读完，如开启）再自动继续听；再点按钮或点悬浮胶囊上的麦克风关闭。也可以直接打字输入。一秒内连按两次音量下键是急停开关（相当于 Android 版的连按两次 Esc）：它会丢弃待执行命令，并发送 scope 为 `escape` 的 `computer.input.nack`。
+
+   连续对话使用本地 RMS 门限检测 40 ms PCM16 分片：前 5 片预录、连续 3 片超阈值才开始、连续 20 片（约 0.8 秒）静音结束，单句最长 30 秒。整句先缓存在手机上，结束时一次性发送；中途关闭不会发出任何音频。
 
 ## 安全模式
 
@@ -110,14 +112,15 @@ Python 部分位于 `app/src/main/python/`：
 
 - `session.create`：使用内置 brain 时 `platform: "android"`（打过补丁的 brain 接受它并追加 Android 提示词；远程上游 brain 不接受 `android`，因此连远程时发送 `"linux"`），`capabilities: ["ax.query"]`，有悬浮窗权限时再加 `["draw", "draw.visible"]`，只有悬浮层就绪时才带 `confirmations`。
 - 屏幕：MediaProjection → RGBA → JPEG（长边 1280，质量 70），用 24×24 采样哈希做变化门控，另有 1 秒心跳；二进制媒体类型 1，带 13 字节 `>BdI` 头，随后是 `media.frame.meta`。
-- 语音：24 kHz 单声道 PCM16，40 ms 分片，二进制媒体类型 2；松开发送 `input.audio.end` 和最后的指针位置。
+- 语音：24 kHz 单声道 PCM16，40 ms 分片，二进制媒体类型 2；松开（或连续对话一句结束）时发送 `input.audio.end` 和最后的指针位置。
 - `computer.commands`：由 `core/Commands.kt` 解析（移植自 `clients/core/src/lines.rs`）；结果通过 `computer.command.results` 发送，`observed.via` 使用协议列表（`dry-run`、`ax-press`、`ax-insert`、`ax-value`、`hid-events`、`pid-events`、`noop`、`overlay`）。
 - `ax.query` → `ax.result`，返回前台应用的无障碍树（密码框及其子节点永远不会列出）。
 - 绘图行（`box`、`circle`、`arrow`、`label`、`card`、`pen`、`answer` 等）按规划时那一帧的坐标画在悬浮层上；支持 `clear` / `erase`。元素绘图（`#N`）会被拒绝，因为本客户端没有声明 `ax.elements`。
 
 ## 验证状态
 
-- `./gradlew testDebugUnitTest`：16 个 JVM 测试全部通过 —— 命令语法（包含所有 Android 原生命令）、绘图语法、坐标映射/安全判定、内置 brain URL 解析，以及 `BrainClient` 对测试内 RFC 6455 WebSocket 服务器的完整协议往返（session.create/created、命令、画面帧、音频、结果、确认、nack、client.state、ax.result）。
+- `./gradlew testDebugUnitTest`：20 个 JVM 测试全部通过 —— 命令语法（包含所有 Android 原生命令）、绘图语法、坐标映射/安全判定、内置 brain URL 解析、连续对话 `SpeechGate`（预录、短噪声不触发、静音结束、30 秒上限），以及 `BrainClient` 对测试内 RFC 6455 WebSocket 服务器的完整协议往返（session.create/created、命令、画面帧、音频、结果、确认、nack、client.state、ax.result）。
+- 真机连续对话验证（荣耀 BSN-AN00）：打开连续对话后由电脑扬声器播放“你好，测试一下连续对话”，应用自动切成 3.8 秒语音发送、brain 转写并回复，任务结束后自动回到 Listening；第二轮无需任何点击再次自动拾音并发送，全程正常恢复监听与关闭。
 - `./gradlew assembleDebug`（Chaquopy 17.2.0，Python 3.13）：成功构建上面的 APK；已确认 APK 的 `app.imy` 中包含 `freefall_android.pyc` 和 `freefall` 包、两个 ABI 的 Pillow 原生库，以及 requirements 包中的 websockets/httpx。
 - 构建机上的内置 brain 冒烟测试（同一个 `freefall_android.py` 桥接 + 同样的精简依赖，Python 3.13）：`start()` → brain 监听 `127.0.0.1` → WebSocket `session.create`（dry-run，platform linux）→ `session.created` → `stop()` → 在同一端口重启。通过。
 - 真机测试（荣耀 BSN-AN00，Android，arm64）：安装 APK 并通过 WebSocket 驱动真实的内置 brain（DeepSeek）。端到端验证通过（自然语言 → planner 行 → 客户端执行 → `done`）：
@@ -134,6 +137,7 @@ Python 部分位于 `app/src/main/python/`：
 - `sms` 把文本交给 `SmsManager`，没有送达回执；返回 `ok` 只代表已提交给短信栈，不代表已送达。短信内容上限 1000 字符，号码会校验格式（`[0-9+*#()\- ]`，至少两位数字）。
 - `brightness` 先写亮度值再切手动模式，因为部分 ROM（荣耀/华为）在模式切换时会恢复自己的滑块值。
 - `timer` / `alarm` 的系统界面行为取决于时钟应用；荣耀会静默保存（`EXTRA_SKIP_UI=true`）。
+- 连续对话的语音活动检测在本机用固定 RMS 下限（并对稳定背景噪声自适应）实现，没有回声消除：环境很吵时可能触发空句（brain 返回 `audio` “No speech heard”，应用自动继续监听），约 0.8 秒以上的停顿会把一句话拆成两轮。它不是上游的 realtime Live 模式：回复仍然是 `say` 文本（可选 TTS 朗读），不是流式音频。
 
 ## 目录结构
 
@@ -153,5 +157,6 @@ app/src/main/java/run/freefall/android/
   OverlayController.kt     胶囊 / 气泡 / 确认条 / 绘图层
   ScreenCapture.kt         MediaProjection → JPEG 帧
   VoiceRecorder.kt         24 kHz PCM16 按住说话
+  core/SpeechGate.kt       连续对话的本地语音活动检测
   MainActivity.kt          四个 Tab：运行、设置、权限、日志
 ```
