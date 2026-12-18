@@ -20,7 +20,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("drive_consent", v).apply()
 
     var speakReplies: Boolean
-        get() = sp.getBoolean("speak_replies", false)
+        get() = sp.getBoolean("speak_replies", true)
         set(v) = sp.edit().putBoolean("speak_replies", v).apply()
 
     var acceptedDisclosure: Boolean

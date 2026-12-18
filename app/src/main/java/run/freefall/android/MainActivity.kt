@@ -505,12 +505,15 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(confirmCheck)
 
             speakCheck = CheckBox(this@MainActivity).apply {
-                text = "用系统 TTS 朗读 say 回复"
+                text = "语音播报（小爱同学式对话）：用系统 TTS 朗读回复、操作结果和错误"
                 setTextColor(TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 isChecked = prefs.speakReplies
                 buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-                setOnCheckedChangeListener { _, checked -> prefs.speakReplies = checked }
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.speakReplies = checked
+                    FreefallService.instance?.updateSpeakReplies(checked)
+                }
             }
             addView(speakCheck)
         })
@@ -791,7 +794,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             when {
                 !state.running -> MUTED
                 state.label == "Paused" || state.label == "Waiting for you" -> WARN
-                state.label == "Listening" || state.label == "Working" || state.label == "Thinking" -> OK_GREEN
+                state.label == "Listening" || state.label == "Working" || state.label == "Thinking" || state.label == "Speaking" -> OK_GREEN
                 else -> TEXT
             },
         )

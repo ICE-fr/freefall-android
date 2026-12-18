@@ -296,7 +296,7 @@ class OverlayController(
         val dot = chipDot ?: return
         val color = when (chipLabel) {
             "Listening" -> Color.parseColor("#30D158")
-            "Thinking", "Working" -> ACCENT
+            "Thinking", "Working", "Speaking" -> ACCENT
             "Paused", "Waiting for you" -> Color.parseColor("#FF9F0A")
             else -> MUTED
         }

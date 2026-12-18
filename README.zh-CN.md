@@ -93,7 +93,7 @@ Python 部分位于 `app/src/main/python/`：
      --stt openai:gpt-4o-mini-transcribe
    ```
 
-4. 按住 **按住说话**（应用内或悬浮胶囊上）说话，松开发送；也可以点 **连续对话** 进入免按键多轮对话：麦克风保持录音，本地语音活动检测在你停顿后自动发送这一句，等 brain 处理完（并等 TTS 读完，如开启）再自动继续听；再点按钮或点悬浮胶囊上的麦克风关闭。也可以直接打字输入。一秒内连按两次音量下键是急停开关（相当于 Android 版的连按两次 Esc）：它会丢弃待执行命令，并发送 scope 为 `escape` 的 `computer.input.nack`。
+4. 回复和操作结果默认用系统 TTS 语音播报（「权限」Tab 的 **语音播报** 开关可随时关闭）。按住 **按住说话**（应用内或悬浮胶囊上）说话，松开发送；也可以点 **连续对话** 进入免按键多轮对话：麦克风保持录音，本地语音活动检测在你停顿后自动发送这一句，等 brain 处理完（并等 TTS 读完，如开启）再自动继续听；再点按钮或点悬浮胶囊上的麦克风关闭。也可以直接打字输入。一秒内连按两次音量下键是急停开关（相当于 Android 版的连按两次 Esc）：它会丢弃待执行命令，并发送 scope 为 `escape` 的 `computer.input.nack`。
 
    连续对话使用本地 RMS 门限检测 40 ms PCM16 分片：前 5 片预录、连续 3 片超阈值才开始、连续 20 片（约 0.8 秒）静音结束，单句最长 30 秒。整句先缓存在手机上，结束时一次性发送；中途关闭不会发出任何音频。
 
@@ -106,7 +106,7 @@ Python 部分位于 `app/src/main/python/`：
 | `drive` | Accessibility 手势（点击、长按代替右键/中键、滑动代替拖动/滚动）加上同样的 AX 操作。需要勾选同意（`drive_consent`）。 |
 | `guide` | 绝不操作；操作类命令会以 `bad_command: guide mode never acts` 被拒绝。 |
 
-确认请求（`confirm.request`）会以带倒计时的悬浮条显示；超时或没有悬浮窗权限都视为拒绝。`say` 显示为气泡，并可选地用系统 TTS 朗读。
+确认请求（`confirm.request`）会以带倒计时的悬浮条显示；超时或没有悬浮窗权限都视为拒绝。**语音播报**默认开启（「权限」Tab 可关闭）：系统 TTS 会用小爱同学式语音朗读 `say` 回复、操作结果（brain 没有 `say` 时播报任务 outcome）以及用户可见的错误；朗读时状态胶囊显示 `Speaking`，连续对话会等 TTS 读完再恢复拾音，避免把自己的声音当成用户输入。TTS 在有中文语音包时设为 `zh-CN`，并使用助手的语音音频属性。
 
 ## 协议映射
 
@@ -131,6 +131,7 @@ Python 部分位于 `app/src/main/python/`：
 
 - API Key 明文保存在应用私有的 SharedPreferences 中（未加密）。
 - 按住说话的语音转写需要托管 STT Key（`openai:…`、`deepseek:asr` 等）；本地模型（`parakeet`、`whisper-local`）需要 `onnxruntime`，未打包。
+- 语音播放使用 Android 系统 TextToSpeech 引擎（装了中文语音包时用中文）；如果手机没有中文 TTS 语音数据，可能用默认语言朗读或没有声音，不是云端神经网络音色。
 - 应用内不提供 `freefall mcp` 命令和自动更新器。
 - 内置 brain 是上游 v0.3.0 加上前面描述的 Android 补丁；如果从 `freefall-src/src/freefall` 重新拷贝源码到 `app/src/main/python/freefall`，需要重新应用补丁。
 - 原生命令只在内置 brain 下可用；使用远程（电脑端）brain 时应用发送 `platform: "linux"`，没有 Android 命令。

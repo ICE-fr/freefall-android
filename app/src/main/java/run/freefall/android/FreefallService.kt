@@ -10,10 +10,12 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import org.json.JSONObject
@@ -90,6 +92,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var ttsSpeaking = false
     private var saySeq = 0
     @Volatile private var currentUtteranceId: String? = null
+    @Volatile private var activeTaskId = ""
+    @Volatile private var lastResultTaskId = ""
+    @Volatile private var saidInTask = false
+    @Volatile private var lastSpokenText = ""
+    @Volatile private var lastSpokenAt = 0L
     private val continuousWatchdog = Runnable {
         if (continuous && continuousBusy) {
             AgentBus.log("连续对话：等待回复超时，继续监听")
@@ -110,7 +117,51 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (id == null || id != currentUtteranceId) return
         ttsSpeaking = false
         synchronized(gate) { gate.reset() }
-        main.post { if (continuous) refreshLabel() }
+        main.post { refreshLabel() }
+    }
+
+    private fun onTtsInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (!ttsReady) {
+            AgentBus.log("TTS 初始化失败（$status）")
+            return
+        }
+        val t = tts ?: return
+        runCatching {
+            t.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            val zh = Locale.SIMPLIFIED_CHINESE
+            if (t.isLanguageAvailable(zh) >= TextToSpeech.LANG_AVAILABLE) t.language = zh
+        }
+    }
+
+    /** Speaks a reply, operation result or error through the system TTS (assistant-style voice). */
+    private fun speakOut(text: String, kind: String) {
+        val t = text.trim()
+        if (t.isEmpty() || !speakReplies || !ttsReady) return
+        // A failed task emits both an error and a task outcome with the same text.
+        val now = SystemClock.elapsedRealtime()
+        if (t == lastSpokenText && now - lastSpokenAt < 1500) return
+        lastSpokenText = t
+        lastSpokenAt = now
+        AgentBus.log("朗读（$kind）：${t.take(120)}")
+        // Keep the continuous mic gate closed while TTS plays, or the mic
+        // would hear the reply and send it back as a new request.
+        ttsSpeaking = true
+        main.post {
+            val id = "freehand-say-${++saySeq}"
+            currentUtteranceId = id
+            val ok = runCatching { tts?.speak(t.take(600), TextToSpeech.QUEUE_FLUSH, null, id) }.getOrNull()
+            if (ok != TextToSpeech.SUCCESS) {
+                ttsSpeaking = false
+                AgentBus.log("TTS 播放失败（$ok）")
+            }
+            refreshLabel()
+        }
     }
 
     private var sessionMode: Mode = Mode.DRY_RUN
@@ -144,7 +195,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         instance = this
         AgentBus.init(this)
         prefs = Prefs(this)
-        tts = TextToSpeech(this) { status -> ttsReady = status == TextToSpeech.SUCCESS }
+        tts = TextToSpeech(this) { status -> main.post { onTtsInit(status) } }
         runCatching { tts?.setOnUtteranceProgressListener(ttsListener) }
     }
 
@@ -344,6 +395,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             continuous = false
             continuousBusy = false
             talkActive = false
+            ttsSpeaking = false
+            runCatching { tts?.stop() }
             main.removeCallbacks(continuousWatchdog)
             synchronized(gate) { gate.reset(); utterance.clear() }
             generation++
@@ -558,6 +611,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             overlay?.setMicActive(false)
             if (!wasContinuous) runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
         }
+        runCatching { tts?.stop() }
+        ttsSpeaking = false
         dropPending("escape", "bad_command: interrupted by the user")
         brainLabel = "Paused"
         brainDetail = "已停止（音量下键 ×2）"
@@ -568,6 +623,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     fun updateDriveConsent(consent: Boolean) {
         driveConsent = consent
         client?.updateDriveConsent(consent)
+    }
+
+    fun updateSpeakReplies(enabled: Boolean) {
+        speakReplies = enabled
+        if (!enabled) {
+            ttsSpeaking = false
+            runCatching { tts?.stop() }
+            refreshLabel()
+        }
     }
 
     private val overlayCallbacks = object : OverlayController.Callbacks {
@@ -599,7 +663,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     private fun refreshLabel() {
         val shown = when {
-            continuous -> if (continuousBusy || ttsSpeaking) brainLabel.ifEmpty { "Thinking" } else "Listening"
+            ttsSpeaking -> "Speaking"
+            continuous -> if (continuousBusy) brainLabel.ifEmpty { "Thinking" } else "Listening"
             recorder?.active == true -> "Listening"
             brainLabel.isNullOrEmpty() || brainLabel == "Listening" -> "Idle"
             else -> brainLabel
@@ -713,30 +778,34 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (text.isBlank()) return
         overlay?.say(text)
         AgentBus.log("说：$text")
-        if (speakReplies && ttsReady) {
-            // Keep the continuous mic gate closed while TTS plays, or the mic
-            // would hear the reply and send it back as a new request.
-            ttsSpeaking = true
-            main.post {
-                val id = "freehand-say-${++saySeq}"
-                currentUtteranceId = id
-                val ok = runCatching { tts?.speak(text.take(600), TextToSpeech.QUEUE_FLUSH, null, id) }.getOrNull()
-                if (ok != TextToSpeech.SUCCESS) ttsSpeaking = false
-            }
-        }
+        saidInTask = true
+        speakOut(text, "回复")
     }
 
     override fun onTask(taskId: String, state: String, title: String, notes: List<String>) {
         val note = notes.lastOrNull()?.takeIf { it.isNotBlank() }
         AgentBus.log("任务 ${taskId.ifEmpty { "-" }} [$state] $title${note?.let { " — ${it.take(160)}" } ?: ""}")
-        if (continuous) {
-            when (state) {
-                "active", "queued" -> if (!continuousBusy) {
+        when (state) {
+            "active", "queued" -> {
+                if (taskId.isNotEmpty() && taskId != activeTaskId) {
+                    activeTaskId = taskId
+                    lastResultTaskId = ""
+                    saidInTask = false
+                }
+                if (continuous && !continuousBusy) {
                     continuousBusy = true
                     synchronized(gate) { gate.reset(); utterance.clear() }
                     main.post { refreshLabel() }
                 }
-                "done", "stopped" -> main.post { continuousTurnDone() }
+            }
+            "done", "stopped" -> {
+                // Speak the outcome unless the brain already gave a say reply for this task.
+                if (taskId != lastResultTaskId) {
+                    lastResultTaskId = taskId
+                    if (!saidInTask) note?.let { speakOut(it, "结果") }
+                    saidInTask = false
+                }
+                if (continuous) main.post { continuousTurnDone() }
             }
         }
     }
@@ -783,6 +852,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (code != "speech_fallback") {
             AgentBus.update { it.copy(error = "$code: $message") }
         }
+        // Routine silence / busy notices are not worth speaking aloud.
+        val quiet = code == "speech_fallback" || (
+            code in setOf("audio", "audio_busy", "audio_empty") && (
+                message.contains("No speech", ignoreCase = true) ||
+                    message.contains("No audio", ignoreCase = true) ||
+                    message.contains("Still transcribing", ignoreCase = true)
+                )
+            )
+        if (!quiet) speakOut(message, "错误")
         // No speech / transcription failures never start a task, so resume listening here.
         if (code in setOf("audio", "audio_busy", "audio_empty", "speech_fallback")) {
             main.post { continuousTurnDone() }

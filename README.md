@@ -132,7 +132,9 @@ The app has four bottom tabs:
      --stt openai:gpt-4o-mini-transcribe
    ```
 
-4. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
+4. Voice replies are spoken by default (like a phone assistant): the **语音播报**
+   checkbox in **权限** turns system TTS on/off for replies, operation results
+   and errors. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
    send. Or tap **连续对话** for hands-free multi-turn voice: the mic stays
    open, local voice-activity detection sends each utterance when you stop
    speaking, waits for the brain's turn, then listens again (paused while the
@@ -157,8 +159,12 @@ The app has four bottom tabs:
 | `guide` | Never acts; acting lines are refused with `bad_command: guide mode never acts`. |
 
 Confirmations (`confirm.request`) are shown as an overlay pill with a countdown;
-timeout or no overlay means deny. `say` is shown as a bubble and optionally
-spoken with the system TTS.
+timeout or no overlay means deny. With **语音播报** on (default), the system TTS
+speaks `say` replies, task outcomes (when the brain did not already `say` the
+result), and user-facing errors in assistant style; the status pill shows
+`Speaking` and continuous mode waits for TTS to finish before listening again
+(so it does not transcribe its own voice). The TTS engine is configured for
+`zh-CN` when available with assistant speech audio attributes.
 
 ## Protocol mapping
 
@@ -220,6 +226,9 @@ spoken with the system TTS.
 - Push-to-talk transcription needs a hosted STT key (`openai:…`, `deepseek:asr`,
   …); local models (`parakeet`, `whisper-local`) need `onnxruntime`, which is
   not bundled.
+- Voice playback uses Android's system TextToSpeech engine (Chinese voice when
+  installed). If the phone has no Chinese TTS voice/data, replies may be read
+  with the default locale or be silent; this is not a cloud neural voice.
 - The `freefall mcp` command and self-updater are not available in the app.
 - The bundled brain is upstream v0.3.0 plus the Android patch described
   above; re-apply that patch if you re-copy `freefall-src/src/freefall` into
