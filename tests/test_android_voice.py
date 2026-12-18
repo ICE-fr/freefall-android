@@ -34,7 +34,8 @@ class VoiceIntegration(unittest.IsolatedAsyncioTestCase):
         async def fake_serve(host, port, cfg):
             seen.append((host, port, cfg.stt, cfg.stt_language))
 
-        with patch.dict(os.environ, {"FREEFALL_STT_LANGUAGE": "en"}), patch("freefall.server.serve", fake_serve):
+        with patch.dict(os.environ), patch("freefall.server.serve", fake_serve):
+            os.environ.pop("FREEFALL_STT_LANGUAGE", None)
             # _run uses the brain thread's event loop. Execute on a worker as in the APK.
             from concurrent.futures import ThreadPoolExecutor
 

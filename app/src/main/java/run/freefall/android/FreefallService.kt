@@ -1442,19 +1442,22 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "Freehand agent", NotificationManager.IMPORTANCE_LOW)
-            ch.description = "Screen and voice agent status"
-            ch.setShowBadge(false)
-            nm.createNotificationChannel(ch)
-        }
-        if (nm.getNotificationChannel(CHANNEL_RESULT) == null) {
-            val ch = NotificationChannel(CHANNEL_RESULT, "Freehand results", NotificationManager.IMPORTANCE_DEFAULT)
-            ch.description = "Results for tasks that finish in the background"
-            ch.setSound(null, null)
-            ch.setShowBadge(false)
-            nm.createNotificationChannel(ch)
-        }
+        val agent = nm.getNotificationChannel(CHANNEL)
+            ?: NotificationChannel(CHANNEL, "Freehand agent", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            }
+        agent.name = "Freehand agent"
+        agent.description = "Screen and voice agent status"
+        nm.createNotificationChannel(agent)
+
+        val results = nm.getNotificationChannel(CHANNEL_RESULT)
+            ?: NotificationChannel(CHANNEL_RESULT, "Freehand results", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                setShowBadge(false)
+            }
+        results.name = "Freehand results"
+        results.description = "Results for tasks that finish in the background"
+        nm.createNotificationChannel(results)
     }
 
     private fun notifyTaskFinished(state: String, text: String) {
