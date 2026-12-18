@@ -27,7 +27,7 @@ class WakeBootReceiver : BroadcastReceiver() {
             false
         }
         if (!a11yEnabled && !PrivilegedShell.shizukuGranted()) {
-            AgentBus.log("自动恢复：无障碍/Shizuku 均不可用，无法后台启动（请打开应用）")
+            AgentBus.log("Auto-resume: Accessibility and Shizuku unavailable. Open the app to start.")
             return
         }
         if (FreefallService.instance != null) return
@@ -39,9 +39,9 @@ class WakeBootReceiver : BroadcastReceiver() {
             .putExtra(FreefallService.EXTRA_SPEAK, prefs.speakReplies)
         try {
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
-            AgentBus.log("自动恢复：正在后台启动语音唤醒（$action）")
+            AgentBus.log("Auto-resume: Starting wake-word detection in background（$action）")
         } catch (t: Throwable) {
-            AgentBus.log("自动恢复失败：${t.message ?: t.javaClass.simpleName}")
+            AgentBus.log("Auto-resume failed: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 }
