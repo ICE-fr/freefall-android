@@ -43,6 +43,18 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
 
+_ANDROID_SHORTCUTS = """- Press win to go to the Home screen and press return/enter to submit the focused field. There are no ctrl or alt shortcuts and no menu bar.
+- Scroll with scroll X Y DX DY; on Android a positive DY scrolls the content down. Long-press opens context menus (click X Y right).
+- Prefer the android native commands below for alarms and timers instead of tapping through the clock app."""
+
+_ANDROID_NATIVE_PROMPT = """
+Android native commands (these run Android intents directly, no tapping):
+alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,wed,thu,fri,sat,sun]   (24-hour time; e.g. alarm 08:30 "明天八点半" tomorrow)
+timer SECONDS ["label"]                                                                (e.g. timer 600 "tea")
+- Use `alarm` for every alarm request and `timer` for every countdown request; never open the clock app to set an alarm or timer by hand.
+- Convert the user's words to 24-hour HH:MM (早上八点半 -> 08:30, 晚上八点半 -> 20:30, 中午十二点 -> 12:00). Add `tomorrow` when the user says 明天/tomorrow; add daily/weekdays/weekends or the weekdays they named for repeating alarms.
+- After the alarm or timer line succeeds, answer with done "..." (short summary of what was set) and nothing else."""
+
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
@@ -115,6 +127,9 @@ _PROMPTS = {
     ),
     "linux": _TEMPLATE.format(
         os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
+    ),
+    "android": _TEMPLATE.format(
+        os_name="Android", modifier="ctrl", shortcuts=_ANDROID_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
     ),
 }
 
@@ -281,6 +296,8 @@ def system_prompt(
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
+    if platform == "android" and not guide:
+        prompt += _ANDROID_NATIVE_PROMPT
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1

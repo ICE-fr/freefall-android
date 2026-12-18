@@ -43,6 +43,7 @@ class Executor(
         } catch (e: BadCommand) {
             return err(cmd, "bad_command: ${e.message}")
         }
+        if (line is Line.Alarm || line is Line.Timer) return native(cmd, line, sessionMode, driveConsent)
         if (!line.postsInput()) return ok(cmd, "noop")
         val service = ax()
         Safety.checkMode(sessionMode, cmd.mode, driveConsent, service != null)?.let { return err(cmd, it) }
@@ -75,6 +76,30 @@ class Executor(
             err(cmd, "bad_command: ${e.message}")
         } catch (e: IllegalArgumentException) {
             err(cmd, if (e.message?.startsWith("bad_command") == true) e.message!! else "bad_command: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------ Android native commands
+
+    /** `alarm` / `timer`: Android AlarmClock intents instead of tapping the clock app. */
+    private fun native(cmd: WireCommand, line: Line, mode: Mode, driveConsent: Boolean): CommandResult {
+        val svc = ax()
+        Safety.checkMode(mode, cmd.mode, driveConsent, svc != null)?.let { return err(cmd, it) }
+        if (mode == Mode.DRY_RUN) return dryRun(cmd, listOf(cmd.line.trim()))
+        if (svc == null) return err(cmd, "no_target_app")
+        return try {
+            val observed = when (line) {
+                is Line.Alarm -> svc.setAlarm(line.hour, line.minute, line.label, line.days)
+                is Line.Timer -> svc.setTimer(line.seconds, line.label)
+                else -> return err(cmd, "bad_command: not a native command")
+            }
+            okObserved(cmd, observed)
+        } catch (e: FreefallAccessibilityService.AxFail) {
+            err(cmd, if (e.message.isNullOrBlank()) e.code else "${e.code}: ${e.message}")
+        } catch (e: FreefallAccessibilityService.BadOpen) {
+            err(cmd, "alarm_failed: ${e.message.orEmpty()}")
+        } catch (e: IllegalArgumentException) {
+            err(cmd, "bad_command: ${e.message}")
         }
     }
 

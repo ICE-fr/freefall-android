@@ -142,6 +142,25 @@ class CommandsTest {
             fail("element drawings need ax.elements")
         } catch (_: BadCommand) {
         }
+        // Android native commands
+        val alarm = Commands.parse("alarm 08:30 \"明天八点半\" tomorrow") as Line.Alarm
+        assertEquals(8, alarm.hour); assertEquals(30, alarm.minute)
+        assertEquals("明天八点半", alarm.label); assertEquals("tomorrow", alarm.days)
+        val alarm2 = Commands.parse("alarm 7:05") as Line.Alarm
+        assertEquals(7, alarm2.hour); assertEquals(5, alarm2.minute); assertEquals(null, alarm2.label); assertEquals(null, alarm2.days)
+        val alarm3 = Commands.parse("alarm 19:00 \"tea\" mon,wed,fri") as Line.Alarm
+        assertEquals("tea", alarm3.label); assertEquals("mon,wed,fri", alarm3.days)
+        val timer = Commands.parse("timer 600 \"tea\"") as Line.Timer
+        assertEquals(600, timer.seconds); assertEquals("tea", timer.label)
+        assertEquals(45, (Commands.parse("timer 45") as Line.Timer).seconds)
+        for (badLine in listOf("alarm 25:00", "alarm 8", "alarm 08:30 \"x\" never", "timer 0", "timer 999999")) {
+            try {
+                Commands.parse(badLine)
+                fail("expected bad command: $badLine")
+            } catch (_: BadCommand) {
+            }
+        }
+
         assertEquals(null, Draw.parse("type \"hello\""))
         assertEquals(null, Draw.parse("open \"Settings\""))
         assertEquals(null, Draw.parse("click 10 20"))

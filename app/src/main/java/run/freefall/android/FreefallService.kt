@@ -198,12 +198,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             caps.add("draw")
             caps.add("draw.visible")
         }
+        val ep = parseEndpoint(url)
+        val useEmbedded = prefs.embeddedBrain && ep != null && ep.loopback
         val c = BrainClient(
             url = url,
             clientName = "freefall-android/0.1.0",
             displays = listOf(DisplayInfo(1, w.toDouble(), h.toDouble(), 1.0)),
             capabilities = caps,
             listener = this,
+            platform = if (useEmbedded) "android" else "linux",
         )
         client = c
         executor = Executor(
@@ -231,8 +234,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         AgentBus.update {
             AgentBus.State(running = true, label = "Idle", detail = null, session = null, info = null, error = null)
         }
-        val ep = parseEndpoint(url)
-        if (prefs.embeddedBrain && ep != null && ep.loopback) {
+        if (useEmbedded) {
             // The brain only grants Drive mode / confirmations off to the app
             // that started it, proved by HMAC over a fresh nonce with this token.
             val ownerToken = Owner.randomHex()

@@ -38,10 +38,21 @@ minSdk 29, targetSdk 34, ABIs arm64-v8a + x86_64, about 45 MB).
 
 The Python side is in `app/src/main/python/`:
 
-- `freefall/` — upstream `freefall` package source, copied verbatim (LICENSE
-  included);
+- `freefall/` — upstream `freefall` package source (LICENSE included) with a
+  small Android patch: `platform: "android"` is accepted, the planner prompt
+  is Android-specific, and two Android native commands are added to the
+  grammar and the prompt:
+  - `alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]`
+  - `timer SECONDS ["label"]`
 - `freefall_android.py` — the Kotlin↔Python bridge that starts/stops
   `freefall.server.serve` and forwards its logs.
+
+The client executes `alarm` / `timer` with Android's standard
+`AlarmClock.ACTION_SET_ALARM` / `ACTION_SET_TIMER` intents (`EXTRA_SKIP_UI`),
+so the planner does not have to tap through the clock app. A weekly repeat is
+passed as `EXTRA_DAYS`; `tomorrow` is a one-shot "next HH:MM" when that time
+has already passed today, and otherwise becomes a weekly alarm on tomorrow's
+weekday (Android's alarm intent has no one-shot future-date extra).
 
 Only the dependencies `freefall serve` needs at runtime are bundled:
 `websockets==15.0.1`, `httpx==0.29.0` (+ `anyio`, `httpcore`, `h11`, `idna`,
@@ -131,8 +142,9 @@ spoken with the system TTS.
 
 ## Verification status
 
-- `./gradlew testDebugUnitTest`: 13 JVM tests pass — command grammar, draw
-  grammar, mapping/safety, embedded-brain URL parsing, and a full `BrainClient`
+- `./gradlew testDebugUnitTest`: 15 JVM tests pass — command grammar
+  (including `alarm` / `timer`), draw grammar, mapping/safety, embedded-brain
+  URL parsing, and a full `BrainClient`
   protocol round-trip against an in-test RFC 6455 WebSocket server
   (session.create/created, commands, frames, audio, results, confirmations,
   nack, client.state, ax.result).
@@ -158,8 +170,11 @@ spoken with the system TTS.
   …); local models (`parakeet`, `whisper-local`) need `onnxruntime`, which is
   not bundled.
 - The `freefall mcp` command and self-updater are not available in the app.
-- The bundled brain is upstream v0.3.0; update it by re-copying
-  `freefall-src/src/freefall` into `app/src/main/python/freefall`.
+- The bundled brain is upstream v0.3.0 plus the Android patch described
+  above; re-apply that patch if you re-copy `freefall-src/src/freefall` into
+  `app/src/main/python/freefall`.
+- Native commands are available in the bundled brain only; with the remote
+  (computer) brain the app sends `platform: "linux"` and no Android commands.
 
 ## Layout
 

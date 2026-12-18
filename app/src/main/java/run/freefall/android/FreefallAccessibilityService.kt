@@ -2,6 +2,7 @@ package run.freefall.android
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.provider.AlarmClock
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Path
@@ -15,8 +16,11 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONObject
 import run.freefall.android.core.AxElementInfo
 import run.freefall.android.core.KillSwitch
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -461,6 +465,67 @@ class FreefallAccessibilityService : AccessibilityService() {
             return label
         }
         throw BadOpen("no app or domain named \"$target\"")
+    }
+
+    /** Android native alarm through AlarmClock.ACTION_SET_ALARM (clock app handles SKIP_UI). */
+    @Throws(BadOpen::class)
+    fun setAlarm(hour: Int, minute: Int, label: String?, days: String?): JSONObject {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (!label.isNullOrBlank()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label.take(120))
+        val dayList = alarmDays(days, hour, minute)
+        if (dayList.isNotEmpty()) intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(dayList))
+        val hhmm = String.format(Locale.US, "%02d:%02d", hour, minute)
+        launchOrThrow(intent, "alarm $hhmm")
+        val obs = JSONObject().put("via", "pid-events").put("alarm", hhmm)
+        if (!days.isNullOrEmpty()) obs.put("days", days)
+        return obs
+    }
+
+    private fun alarmDays(days: String?, hour: Int, minute: Int): List<Int> {
+        if (days.isNullOrBlank()) return emptyList()
+        val byName = mapOf(
+            "sun" to Calendar.SUNDAY, "mon" to Calendar.MONDAY, "tue" to Calendar.TUESDAY,
+            "wed" to Calendar.WEDNESDAY, "thu" to Calendar.THURSDAY, "fri" to Calendar.FRIDAY,
+            "sat" to Calendar.SATURDAY,
+        )
+        return when (days) {
+            "daily" -> listOf(
+                Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+                Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY,
+            )
+            "weekdays" -> listOf(
+                Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY,
+            )
+            "weekends" -> listOf(Calendar.SATURDAY, Calendar.SUNDAY)
+            "tomorrow" -> {
+                // "next HH:MM" is already tomorrow when that time passed today (one-shot).
+                // Otherwise the clock app only takes weekdays, so pass tomorrow's weekday;
+                // shortcut: that weekly-repeats when the requested time is still ahead today.
+                val now = Calendar.getInstance()
+                val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+                if (hour * 60 + minute <= nowMin) {
+                    emptyList()
+                } else {
+                    now.add(Calendar.DAY_OF_YEAR, 1)
+                    listOf(now.get(Calendar.DAY_OF_WEEK))
+                }
+            }
+            else -> days.split(',').mapNotNull { byName[it.trim()] }.distinct()
+        }
+    }
+
+    /** Android native countdown timer through AlarmClock.ACTION_SET_TIMER. */
+    @Throws(BadOpen::class)
+    fun setTimer(seconds: Int, label: String?): JSONObject {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (!label.isNullOrBlank()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label.take(120))
+        launchOrThrow(intent, "timer $seconds")
+        return JSONObject().put("via", "pid-events").put("timer_seconds", seconds)
     }
 
     private fun launchOrThrow(intent: Intent, target: String) {

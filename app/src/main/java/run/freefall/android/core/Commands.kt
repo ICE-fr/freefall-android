@@ -33,6 +33,10 @@ sealed class Line {
     data class TypeElement(val n: Int, val text: String) : Line()
     data class FocusElement(val n: Int) : Line()
     data class Open(val target: String) : Line()
+    /** Android native: alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...] */
+    data class Alarm(val hour: Int, val minute: Int, val label: String?, val days: String?) : Line()
+    /** Android native: timer SECONDS ["label"] */
+    data class Timer(val seconds: Int, val label: String?) : Line()
     data class NoInput(val verb: String) : Line()
 
     fun isElement(): Boolean = this is PressElement || this is TypeElement || this is FocusElement
@@ -227,6 +231,50 @@ object Commands {
                     throw BadCommand("open needs an app or folder name")
                 }
                 Line.Open(target)
+            }
+            "alarm" -> {
+                val m = Regex("^(\\d{1,2})\\s*[:：]\\s*(\\d{2})(?:\\s+(.*))?$").matchEntire(rest)
+                    ?: throw BadCommand("alarm needs HH:MM")
+                val hour = m.groupValues[1].toInt()
+                val minute = m.groupValues[2].toInt()
+                if (hour !in 0..23 || minute !in 0..59) throw BadCommand("alarm time out of range")
+                var tail = m.groupValues[3].trim()
+                var label: String? = null
+                if (tail.startsWith("\"") || tail.startsWith("'")) {
+                    val q = tail[0]
+                    var i = 1
+                    var escaped = false
+                    var close = -1
+                    while (i < tail.length) {
+                        val c = tail[i]
+                        if (!escaped && c == q) {
+                            close = i
+                            break
+                        }
+                        escaped = !escaped && c == '\\'
+                        i++
+                    }
+                    if (close < 0) throw BadCommand("unterminated string")
+                    label = unquote(tail.substring(0, close + 1)).take(120)
+                    tail = tail.substring(close + 1).trim()
+                }
+                val days = tail.lowercase().replace(Regex("\\s+"), "").takeIf { it.isNotEmpty() }
+                if (days != null) {
+                    val week = "(mon|tue|wed|thu|fri|sat|sun)"
+                    val ok = days == "tomorrow" || days == "daily" || days == "weekdays" || days == "weekends" ||
+                        Regex("^$week(,$week)*$").matches(days)
+                    if (!ok) throw BadCommand("alarm days must be tomorrow, daily, weekdays, weekends or mon,tue,...")
+                }
+                Line.Alarm(hour, minute, label, days)
+            }
+            "timer" -> {
+                val m = Regex("^(\\d+)(?:\\s+(.*))?$").matchEntire(rest) ?: throw BadCommand("timer needs seconds")
+                val seconds = m.groupValues[1].toIntOrNull() ?: throw BadCommand("timer needs seconds")
+                if (seconds !in 1..86400) throw BadCommand("timer must be 1-86400 seconds")
+                val tail = m.groupValues[2].trim()
+                if (tail.isNotEmpty() && !isQuoted(tail)) throw BadCommand("timer takes an optional quoted label")
+                val label = if (tail.isEmpty()) null else unquote(tail).take(120)
+                Line.Timer(seconds, label)
             }
             "inspect", "say", "done", "note", "task", "point" -> Line.NoInput(verb)
             "" -> throw BadCommand("empty line")

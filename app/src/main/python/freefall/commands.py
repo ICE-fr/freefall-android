@@ -14,6 +14,9 @@ One command per line; a line is executed as soon as its newline arrives.
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
+    alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]
+                         (Android client: set an alarm through the system clock)
+    timer SECONDS ["label"]  (Android client: set a countdown timer)
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
@@ -65,6 +68,8 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "alarm",
+    "timer",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -85,7 +90,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy", "alarm", "timer"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
@@ -354,6 +359,52 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+_ALARM_DAYS = re.compile(
+    r"^(tomorrow|daily|weekdays|weekends|(?:mon|tue|wed|thu|fri|sat|sun)(?:,(?:mon|tue|wed|thu|fri|sat|sun))*)$"
+)
+_TIMER_MAX_S = 86_400
+
+
+def _native_line(verb, rest, raw, index, bad, quote):
+    """`alarm HH:MM ["label"] [days]` and `timer SECONDS ["label"]` (Android native intents)."""
+    if verb == "alarm":
+        m = re.match(r"(\d{1,2})\s*[:：]\s*(\d{2})(.*)$", rest, re.S)
+        if not m:
+            return bad("alarm needs HH:MM (24-hour), e.g. alarm 08:30 tomorrow")
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return bad("alarm time must be 00:00-23:59")
+        tail = m.group(3).strip()
+        label = ""
+        if tail[:1] in ("\"", "'"):
+            q = tail[0]
+            mm = re.match(rf'({re.escape(q)}(?:\\.|[^{re.escape(q)}])*{re.escape(q)})(.*)$', tail, re.S)
+            if not mm:
+                return bad("unterminated quoted string")
+            label = " ".join(_unquote(mm.group(1)).split())[:MAX_LABEL_CHARS]
+            tail = mm.group(2).strip()
+        days = re.sub(r"\s+", "", tail).lower()
+        if days and not _ALARM_DAYS.fullmatch(days):
+            return bad("alarm days must be tomorrow, daily, weekdays, weekends or mon,tue,...")
+        line_out = f"alarm {hour:02d}:{minute:02d}" + (f" {quote(label)}" if label else "") + (f" {days}" if days else "")
+        return Command("alarm", {"hour": hour, "minute": minute, "label": label, "days": days}, line_out, index,
+                       source=raw if raw != line_out else None)
+    m = re.match(r"(\d+)(.*)$", rest, re.S)
+    if not m:
+        return bad("timer needs seconds, e.g. timer 600")
+    seconds = int(m.group(1))
+    if not 1 <= seconds <= _TIMER_MAX_S:
+        return bad(f"timer must be 1-{_TIMER_MAX_S} seconds")
+    tail = m.group(2).strip()
+    label = ""
+    if tail:
+        if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+            return bad('timer takes an optional quoted label')
+        label = " ".join(_unquote(tail).split())[:MAX_LABEL_CHARS]
+    line_out = f"timer {seconds}" + (f" {quote(label)}" if label else "")
+    return Command("timer", {"seconds": seconds, "label": label}, line_out, index, source=raw if raw != line_out else None)
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -413,6 +464,9 @@ def parse_line(
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
+
+    if verb in {"alarm", "timer"}:
+        return _native_line(verb, rest, raw, index, bad, quote)
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]

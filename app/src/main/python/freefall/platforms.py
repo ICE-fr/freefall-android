@@ -1,4 +1,4 @@
-"""The client's OS, from `platform` in session.create: macos, windows, linux.
+"""The client's OS, from `platform` in session.create: macos, windows, linux, android.
 
 It decides which keyboard the planner writes for (ctrl shortcuts on Windows
 and Linux, where `cmd` is the Windows or Super key), which key combos the
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import sys
 
-PLATFORMS = ("macos", "windows", "linux")
-PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
+PLATFORMS = ("macos", "windows", "linux", "android")
+PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux", "android": "Android"}
 
 
 def local_platform() -> str:

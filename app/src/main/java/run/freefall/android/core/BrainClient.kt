@@ -96,6 +96,9 @@ class BrainClient(
     private val displays: List<DisplayInfo>,
     private val capabilities: List<String>,
     private val listener: BrainListener,
+    // "android" for the patched brain bundled in the app; "linux" when talking
+    // to an unmodified upstream brain (which only accepts macos/windows/linux).
+    private val platform: String = "linux",
 ) {
     private val http = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -139,9 +142,7 @@ class BrainClient(
                     .put("modes", modes)
                     .put("mode", mode.wire)
                     .put("input_backend", if (mode == Mode.DRY_RUN) "dry-run" else "android-accessibility")
-                    // Upstream brains accept only macos/windows/linux; "linux" plans ctrl shortcuts,
-                    // which is the closer keyboard model for Android than cmd.
-                    .put("platform", "linux")
+                    .put("platform", platform)
                     .put("capabilities", JSONArray(capabilities))
                     .put("confirmations", confirmations)
                 if (mode == Mode.DRIVE) data.put("drive_consent", driveConsent)
