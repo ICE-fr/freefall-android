@@ -45,7 +45,7 @@ class DeviceControlService : IDeviceControl.Stub() {
             val a = ensureAutomation()
             block(a)
         } catch (t: Throwable) {
-            AgentBus.log("Shizuku 注入失败：${t.message ?: t.javaClass.simpleName}")
+            runCatching { android.util.Log.i("Freefall", "Shizuku 注入失败：${t.message ?: t.javaClass.simpleName}") }
             fallback
         }
     }
@@ -71,7 +71,7 @@ class DeviceControlService : IDeviceControl.Stub() {
             }
             thread = ht
             automation = a
-            AgentBus.log("Shizuku UserService UiAutomation 已连接")
+            runCatching { android.util.Log.i("Freefall", "Shizuku UserService UiAutomation 已连接") }
             return a
         } catch (t: Throwable) {
             ht.quitSafely()
