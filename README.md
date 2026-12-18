@@ -250,6 +250,7 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- Typing no longer needs the model's input-box coordinates: `type` locates the focused/editable node (or an input-like candidate by hint/description) across all interactive windows and uses `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`; if no editable node is exposed, it falls back to clicking on-screen keyboard keys through accessibility (ASCII/digits only).
 - On Android the planner is told to use `open "App"` (e.g. `open "短信"`) instead
   of hunting for Home-screen icons; if 5 turns in a row change nothing on screen
   the run stops as stuck instead of repeating the same clicks until max_turns.

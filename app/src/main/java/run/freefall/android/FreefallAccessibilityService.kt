@@ -25,6 +25,7 @@ import android.telephony.SmsManager
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
 import run.freefall.android.core.AxElementInfo
 import run.freefall.android.core.KillSwitch
@@ -182,6 +183,21 @@ class FreefallAccessibilityService : AccessibilityService() {
         return out
     }
 
+    private fun describeWindows(): String {
+        val wins = try { windows } catch (_: Throwable) { emptyList() }
+        return wins.joinToString(" | ") { w ->
+            val pkg = try { w.root?.packageName?.toString() } catch (_: Throwable) { null } ?: "?"
+            val typ = when (w.type) {
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "IME"
+                AccessibilityWindowInfo.TYPE_APPLICATION -> "APP"
+                AccessibilityWindowInfo.TYPE_SYSTEM -> "SYS"
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "OVL"
+                else -> w.type.toString()
+            }
+            "$typ:$pkg"
+        }.ifEmpty { "none" }
+    }
+
     private fun findFocusedEditable(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
         for (root in roots) {
             val f = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null } ?: continue
@@ -190,58 +206,125 @@ class FreefallAccessibilityService : AccessibilityService() {
         return null
     }
 
-    /**
-     * Type text into the focused editable field through ACTION_SET_TEXT.
-     * Secure (password) fields are never read: text replaces instead of appending.
-     * Searches every interactive window, because some apps (WeChat) put the chat
-     * input in a window that is not rootInActiveWindow while the IME is up.
-     */
-    fun typeText(text: String): Boolean {
-        // A tap and the `type` line can arrive back to back while the app is
-        // still opening its input field / keyboard, so retry briefly.
-        val deadline = SystemClock.uptimeMillis() + 400
-        var roots: List<AccessibilityNodeInfo> = emptyList()
-        var focused: AccessibilityNodeInfo? = null
-        var node: AccessibilityNodeInfo? = null
-        while (true) {
-            roots = windowRoots()
-            focused = findFocusedEditable(roots)
-            // Android has no keyboard broadcast: when nothing is focused (e.g. a
-            // launcher search bar), use the first visible editable field on screen.
-            node = focused
-            if (node == null) {
-                for (root in roots) {
-                    node = findEditable(root)
-                    if (node != null) break
+    private fun findEditableIn(roots: List<AccessibilityNodeInfo>, requireVisible: Boolean): AccessibilityNodeInfo? {
+        for (root in roots) {
+            val found = findEditable(root, requireVisible)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun nodeTexts(node: AccessibilityNodeInfo): List<String> = buildList {
+        runCatching { node.hintText?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        runCatching { node.text?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+    }
+
+    private fun inputKeywordScore(node: AccessibilityNodeInfo): Int {
+        val id = runCatching { node.viewIdResourceName }.getOrNull().orEmpty().lowercase()
+        var score = 0
+        if (id.contains("edit") || id.contains("input") || id.contains("chat") || id.contains("footer")) score += 3
+        val keywords = listOf("输入", "消息", "发送", "聊天", "搜索", "內容", "内容", "message", "chat", "send", "search", "type", "input")
+        val texts = nodeTexts(node)
+        for (t in texts) {
+            val low = t.lowercase()
+            if (keywords.any { low.contains(it) }) score += if (t === texts.firstOrNull() || low.length <= 12) 4 else 2
+        }
+        return score
+    }
+
+    /** Clickable/focusable nodes that look like a text input, found through the
+     * accessibility tree (no model-supplied coordinates involved). */
+    private fun findInputCandidates(roots: List<AccessibilityNodeInfo>): List<AccessibilityNodeInfo> {
+        val scored = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 1500) {
+                val node = queue.removeFirst()
+                visited++
+                if (isEditableNode(node)) {
+                    scored.add(100 to node)
+                } else {
+                    val clickable = runCatching { node.isClickable || node.isFocusable }.getOrDefault(false)
+                    if (clickable) {
+                        val score = inputKeywordScore(node)
+                        if (score > 0) scored.add(score to node)
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                    queue.add(child)
                 }
             }
-            if (node != null || SystemClock.uptimeMillis() >= deadline) break
-            try {
-                Thread.sleep(50)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+        }
+        return scored.sortedByDescending { it.first }.map { it.second }.distinctBy { it.hashCode() }
+    }
+
+    /**
+     * Type text without relying on a coordinate tap: find the focused or any
+     * editable field through accessibility (all windows), otherwise locate an
+     * input-like node by hint/description and click/focus it via its node
+     * action, then write through ACTION_SET_TEXT (with paste and on-screen
+     * keyboard fallbacks).
+     */
+    fun typeText(text: String): Boolean {
+        val node = waitForEditable(450)
+        if (node != null) {
+            if (writeNodeText(node, text, focused = true)) return true
+            if (typeViaImeKeys(text)) return true
+            return false
+        }
+        // No editable node exposed yet: click input candidates through the
+        // accessibility tree (e.g. a custom chat footer / WebView input).
+        val candidates = findInputCandidates(windowRoots())
+        for (cand in candidates.take(4)) {
+            val cls = runCatching { cand.className?.toString() }.getOrNull()
+            val focusedNow = try {
+                cand.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                cand.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } catch (_: Throwable) { false }
+            AgentBus.log("输入：尝试聚焦输入候选（${cls ?: "?"}，action=$focusedNow）")
+            val ready = waitForEditable(500)
+            if (ready != null) {
+                if (writeNodeText(ready, text, focused = true)) return true
                 break
             }
+            // Some apps open a WebView/custom editor that never exposes an
+            // editable node: let the now-open keyboard receive key clicks.
+            if (typeViaImeKeys(text)) return true
         }
-        if (roots.isEmpty()) {
-            AgentBus.log("输入失败：没有可访问的窗口")
-            return false
-        }
-        if (node == null) {
-            AgentBus.log("输入失败：未找到可编辑输入框（窗口数=${roots.size}）")
-            return false
-        }
-        if (node !== focused) {
-            try {
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            } catch (_: Throwable) {
+        if (typeViaImeKeys(text)) return true
+        AgentBus.log(
+            "输入失败：未找到可编辑输入框（窗口数=${windowRoots().size}，候选=${candidates.size}，窗口=${describeWindows()}）",
+        )
+        return false
+    }
+
+    private fun waitForEditable(timeoutMs: Long): AccessibilityNodeInfo? {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val roots = windowRoots()
+            findFocusedEditable(roots)?.let { return it }
+            findEditableIn(roots, requireVisible = true)?.let { return it }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                // Last resort: an editable node hidden from isVisibleToUser.
+                return findEditableIn(roots, requireVisible = false)
+            }
+            try { Thread.sleep(50) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt(); return null
             }
         }
-        val existing = if (node.isPassword) "" else node.text?.toString().orEmpty()
+    }
+
+    private fun writeNodeText(node: AccessibilityNodeInfo, text: String, focused: Boolean): Boolean {
+        if (!focused) {
+            try { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Throwable) {}
+        }
+        val existing = if (node.isPassword) "" else runCatching { node.text?.toString().orEmpty() }.getOrDefault("")
         val target = existing + text
         if (setNodeText(node, target)) return true
-        // Some custom EditTexts reject ACTION_SET_TEXT until clicked/focused;
-        // then try a paste through the editor action.
         try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) {}
         try { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Throwable) {}
         if (setNodeText(node, target)) return true
@@ -255,25 +338,77 @@ class FreefallAccessibilityService : AccessibilityService() {
             false
         }
         if (pasted) return true
-        AgentBus.log(
-            "输入失败：输入框拒绝写入（class=${node.className}，editable=${node.isEditable}，" +
-                "focused=${node === focused}）",
-        )
+        return false
+    }
+
+    /** Fallback: click the on-screen keyboard's keys through accessibility
+     * (only ASCII/digits; the Honor keyboard exposes each key's label). */
+    private fun typeViaImeKeys(text: String): Boolean {
+        if (text.isEmpty() || text.any { it.code !in 33..126 }) return false
+        val wins = try { windows } catch (_: Throwable) { emptyList() }
+        val ime = wins.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return false
+        val root = try { ime.root } catch (_: Throwable) { null } ?: return false
+        val keys = HashMap<String, AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 600) {
+            val n = queue.removeFirst()
+            visited++
+            val clickable = runCatching { n.isClickable }.getOrDefault(false)
+            if (clickable) {
+                val labels = buildList {
+                    runCatching { n.text?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                    runCatching { n.contentDescription?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+                for (l in labels) {
+                    keys.putIfAbsent(l, n)
+                    val first = l.firstOrNull()
+                    // "a/A", "1" style labels (not "abc" word keys with full desc)
+                    if (l.length == 1) keys.putIfAbsent(first.toString().lowercase(), n)
+                }
+            }
+            for (i in 0 until n.childCount) {
+                val child = try { n.getChild(i) } catch (_: Throwable) { null } ?: continue
+                queue.add(child)
+            }
+        }
+        var typed = 0
+        for (ch in text) {
+            val s = ch.toString()
+            val key = keys[s] ?: keys[s.lowercase()] ?: keys[s.uppercase()]
+            if (key == null) {
+                if (typed > 0) AgentBus.log("输入：屏幕键盘完成 $typed/${text.length} 个字符")
+                return false
+            }
+            val ok = try { key.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
+            if (!ok) {
+                if (typed > 0) AgentBus.log("输入：屏幕键盘完成 $typed/${text.length} 个字符")
+                return false
+            }
+            typed++
+            try { Thread.sleep(60) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+        }
+        if (typed == text.length) {
+            AgentBus.log("输入：已通过屏幕键盘输入 $typed 个字符")
+            return true
+        }
         return false
     }
 
     /** First visible, non-password editable field in the window (breadth-first, capped). */
-    private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findEditable(root: AccessibilityNodeInfo, requireVisible: Boolean = true): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
         while (queue.isNotEmpty() && visited < 1200) {
             val node = queue.removeFirst()
             visited++
-            if (node.isPassword) continue
+            val password = runCatching { node.isPassword }.getOrDefault(false)
+            if (password) continue
             if (isEditableNode(node)) {
-                val visible = try { node.isVisibleToUser } catch (_: Throwable) { false }
-                if (visible) return node
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
+                if (visible || !requireVisible) return node
             }
             for (i in 0 until node.childCount) {
                 val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
@@ -286,7 +421,7 @@ class FreefallAccessibilityService : AccessibilityService() {
     /** Press the IME action (Return / Done / Send) of the focused editable field. */
     fun imeEnter(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
-        val node = findFocusedEditable(windowRoots()) ?: return false
+        val node = waitForEditable(250) ?: return false
         return try {
             node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         } catch (_: Throwable) {
