@@ -931,6 +931,10 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         client?.updateDriveConsent(consent)
     }
 
+    fun updateOverlayChip(show: Boolean) {
+        overlay?.setChipVisible(show)
+    }
+
     fun updateSpeakReplies(enabled: Boolean) {
         speakReplies = enabled
         if (!enabled) {

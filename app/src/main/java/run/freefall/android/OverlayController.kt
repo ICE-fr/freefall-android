@@ -113,7 +113,7 @@ class OverlayController(
         if (!android.provider.Settings.canDrawOverlays(context)) return false
         return try {
             addDrawLayer()
-            addChip()
+            if (prefs.showOverlayChip) addChip()
             addBubble()
             attached = true
             true
@@ -135,6 +135,23 @@ class OverlayController(
         drawView?.let { runCatching { wm.removeView(it) } }
         drawView = null
         attached = false
+    }
+
+    /** Shows or hides the desktop status chip live (no restart needed). */
+    fun setChipVisible(visible: Boolean) {
+        onMain {
+            if (visible) {
+                if (attached && chip == null) runCatching { addChip() }
+            } else {
+                chip?.let { runCatching { wm.removeView(it) } }
+                chip = null
+                chipLp = null
+                chipDot = null
+                chipText = null
+                chipMic = null
+                chipPassThrough = false
+            }
+        }
     }
 
     /** While true, taps pass through the status chip to the app underneath. */

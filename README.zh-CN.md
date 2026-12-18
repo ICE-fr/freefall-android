@@ -66,7 +66,7 @@ Python 部分位于 `app/src/main/python/`：
 
 - **运行** —— 实时状态、开始/停止、按住说话按钮、连续对话开关、语音唤醒开关、文字输入框；
 - **设置** —— Brain 地址、内置 brain 开关、planner/decider/stt 与 API Key；
-- **权限** —— 安全模式、Drive 同意开关、确认开关、TTS，以及权限清单（麦克风、悬浮窗、无障碍、短信、修改系统设置、通知）；
+- **权限** —— 安全模式、Drive 同意开关、确认开关、TTS、**显示桌面悬浮胶囊**（默认关闭，桌面上不再出现状态/按住说/停止按钮；仍可用语音唤醒和音量下键 ×2 急停），以及权限清单（麦克风、悬浮窗、无障碍、短信、修改系统设置、通知、后台保活、自启动、Root/Shizuku）；
 - **日志** —— 实时客户端/brain 日志。
 
 1. 安装 APK，在 **权限** Tab 授权：麦克风、悬浮窗、Freehand 无障碍服务、通知（可选），如果要用 `sms` / `brightness` 命令再授权短信 / 修改系统设置。
@@ -144,6 +144,7 @@ Python 部分位于 `app/src/main/python/`：
 - `timer` / `alarm` 的系统界面行为取决于时钟应用；荣耀会静默保存（`EXTRA_SKIP_UI=true`）。
 - Android 上会提示 planner 用 `open "应用"`（例如 `open "短信"`）直接打开应用，不要在主屏上找图标反复点击；如果连续 5 轮操作都没有让屏幕发生变化，任务会以 stuck 停止，而不是重复点到 max_turns。
 - 后台保活（类似 GKD）：代理运行时保持常驻前台通知，应用从最近任务划掉后仍继续运行（`stopWithTask=false` + `onTaskRemoved`）；连续对话/语音唤醒开启期间持有 `PARTIAL_WAKE_LOCK` 让熄屏也能继续监听；「权限」Tab 新增 **后台保活（忽略电池优化）** 与 **自启动 / 后台活动** 入口（直接跳荣耀/华为应用启动管理），语音唤醒开关会记住，重新启动代理后自动恢复。荣耀/华为仍需在应用启动管理里把 Freehand 设为“手动管理”并允许自启动、关联启动、后台活动，否则系统清理后无法恢复。
+- 桌面悬浮胶囊默认隐藏：服务启动后只在通知栏保留前台通知；如需状态胶囊/按住说按钮，在「权限」Tab 勾选 **显示桌面悬浮胶囊** 即时显示。说话气泡、确认条和绘图仍通过悬浮窗权限工作；不需要这些也可关闭悬浮窗权限。
 - 可选 Root / Shizuku 兜底：有 Root（`su`）或已安装并授权 Shizuku 时，在「权限」Tab 点 **Root / Shizuku（可选）** 的“检测/授权”；输入时会用 shell 执行 `uiautomator dump` 找输入框并 `input tap` + `input text`（仅 ASCII/数字），手势注入失败时也会用 `input tap/swipe` 兜底。屏幕树/原生命令仍然走无障碍服务。Shizuku 集成参照 [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall) 的 Android 方案：使用 `dev.rikka.shizuku:api/provider:13.1.5`，通过 `bindUserService` + AIDL 用户服务（shell UID 2000）内反射创建 `UiAutomation`，用 `ACTION_SET_TEXT` / `KeyEvent` 注入文本、`injectInputEvent` 注入触摸手势，RPC 仅暴露固定原语（因此 `gradle.properties` 开启了 `android.useAndroidX=true`，只为传递依赖 `androidx.annotation`）。
 - 输入法遮挡处理：若模型点击的坐标落在输入法窗口范围内（截图里通常看不到百度键盘），会优先通过无障碍节点点击被遮挡的 App 控件（如微信“发送”按钮），必要时用 Shizuku UiAutomation 节点点击，再不行先收起输入法后重点，避免误触百度输入法的语音键。
 - 输入不再依赖模型给的坐标：`type` 会在所有可交互窗口里找可编辑节点/输入框候选并直接 `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`；找不到可编辑节点时，可用屏幕键盘的按键节点兜底（仅 ASCII/数字）。提示词也要求模型直接用 `type`，不必先猜输入框坐标。

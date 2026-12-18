@@ -78,6 +78,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("wake_word", true)
         set(v) = sp.edit().putBoolean("wake_word", v).apply()
 
+    /** Show the draggable status chip on top of other apps (off by default: no desktop button). */
+    var showOverlayChip: Boolean
+        get() = sp.getBoolean("show_overlay_chip", false)
+        set(v) = sp.edit().putBoolean("show_overlay_chip", v).apply()
+
     companion object {
         const val DEFAULT_URL = "ws://127.0.0.1:8765/v1/session"
         const val DEFAULT_PROVIDER = "openrouter:anthropic/claude-haiku-5.5"

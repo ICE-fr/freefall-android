@@ -549,6 +549,19 @@ class MainActivity : Activity(), AgentBus.Listener {
                 }
             }
             addView(speakCheck)
+
+            val chipCheck = CheckBox(this@MainActivity).apply {
+                text = "显示桌面悬浮胶囊（状态/按住说/停止按钮；默认关闭，不用它也能语音唤醒和音量下键×2急停）"
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isChecked = prefs.showOverlayChip
+                buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.showOverlayChip = checked
+                    FreefallService.instance?.updateOverlayChip(checked)
+                }
+            }
+            addView(chipCheck)
         })
 
         addView(card {
@@ -558,7 +571,7 @@ class MainActivity : Activity(), AgentBus.Listener {
             addView(permRow("mic", "麦克风", "按住说话（24 kHz PCM16）必选", "授权") {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             })
-            addView(permRow("overlay", "悬浮窗", "状态胶囊 / 说话气泡 / 确认条 / 绘图", "授权") {
+            addView(permRow("overlay", "悬浮窗", "说话气泡 / 确认条 / 绘图（悬浮胶囊可选）", "授权") {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             })
             addView(permRow("a11y", "无障碍服务", "读取界面、点击、输入、滚动；音量下键 ×2 停止", "去开启") {

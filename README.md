@@ -263,6 +263,7 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- The desktop floating capsule is hidden by default: after starting there is no on-screen status/mic/stop button, only the required foreground notification. Enable **显示桌面悬浮胶囊** in the 权限 tab to show it live. Speech bubbles, confirmations and drawings still use the overlay permission; voice wake word and Volume Down ×2 work without the chip.
 - Background keep-alive (GKD-style): the agent runs as a sticky foreground
   notification, survives swiping the task away (`stopWithTask=false` +
   `onTaskRemoved`), and holds a `PARTIAL_WAKE_LOCK` while continuous voice or
