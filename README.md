@@ -8,8 +8,8 @@ voice + screen agent that is macOS-only upstream. The APK bundles **both**:
 - the **client**: screen and push-to-talk/continuous-voice streaming, AccessibilityService
   execution of `computer.commands`, and the companion overlay (status chip,
   `say` bubble, confirmation pill, drawings);
-- the **server (brain)**: the unmodified upstream Python `freefall serve`
-  package (v0.3.0, MIT), run inside the app by Chaquopy (Python 3.13) on
+- the **server (brain)**: the upstream Python `freefall serve`
+  package (v0.3.0 plus upstream main fixes up to 6557f21, MIT), run inside the app by Chaquopy (Python 3.13) on
   `127.0.0.1:8765`. No computer is required.
 
 ```

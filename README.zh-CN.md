@@ -5,7 +5,7 @@
 Freehand 是 [Freefall](https://github.com/walidboulanouar/freefall) 的 Android 版应用。Freefall 是仅支持 macOS 的语音 + 屏幕代理（Mac 版仍叫 Freefall）。这个 APK 同时打包了**两端**：
 
 - **客户端**：屏幕与按住说话（PTT）/ 连续对话流式传输、通过 AccessibilityService 执行 `computer.commands`，以及配套悬浮层（状态胶囊、`say` 气泡、确认条、绘图）；
-- **服务端（brain）**：上游原版 Python `freefall serve` 包（v0.3.0，MIT）加上少量 Android 补丁，由 Chaquopy（Python 3.13）在应用内运行，监听 `127.0.0.1:8765`。不需要电脑。
+- **服务端（brain）**：上游原版 Python `freefall serve` 包（v0.3.0 + main 上到 6557f21 的修复，MIT）加上少量 Android 补丁，由 Chaquopy（Python 3.13）在应用内运行，监听 `127.0.0.1:8765`。不需要电脑。
 
 ```
 ┌─────────────────────────────── one APK ───────────────────────────────┐
@@ -33,7 +33,7 @@ Release 构建（已签名）：在仓库根目录创建被 git 忽略的 `keyst
 
 Python 部分位于 `app/src/main/python/`：
 
-- `freefall/` —— 上游 `freefall` 包源码（含 LICENSE），只做了一处小的 Android 补丁：接受 `platform: "android"`，planner 提示词按 Android 调整，并在语法和提示词里加入 Android 原生命令：
+- `freefall/` —— 上游 `freefall` 包源码（含 LICENSE；已同步 upstream main 至 6557f21，包含连续被拒 3 轮停止的保护 #1226），只做了一处小的 Android 补丁：接受 `platform: "android"`，planner 提示词按 Android 调整，并在语法和提示词里加入 Android 原生命令：
   - `alarm HH:MM ["label"] [tomorrow|daily|weekdays|weekends|mon,tue,...]`
   - `timer SECONDS ["label"]`
   - `sms NUMBER "text"` · `call NUMBER`（打开拨号盘）

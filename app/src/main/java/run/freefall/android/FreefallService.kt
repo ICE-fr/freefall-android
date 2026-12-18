@@ -178,6 +178,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             s.startsWith("Task stopped: ") -> "任务已停止：" + localizeSpeech(s.removePrefix("Task stopped: "))
             s.startsWith("Task exceeded its time limit") -> "任务超时，已停止"
             s.startsWith("Stopped: the same actions kept repeating") -> "相同操作反复执行没有进展，已停止"
+            s.startsWith("Stopped: every planned line was refused") -> "连续多轮操作都被拒绝，没有执行任何操作，已停止"
             s.startsWith("Task ended without verification") -> "任务结束，但未能确认结果"
             s.startsWith("Task failed") -> "任务失败" + if (s.contains(":")) "，请查看日志" else ""
             s.startsWith("Model call failed") -> "模型调用失败，请检查网络或设置"
