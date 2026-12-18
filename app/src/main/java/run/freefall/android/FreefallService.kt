@@ -52,6 +52,8 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     companion object {
         const val ACTION_START = "run.freefall.android.action.START"
+        const val ACTION_PAUSE = "run.freefall.android.action.PAUSE"
+        const val ACTION_RESUME = "run.freefall.android.action.RESUME"
         const val ACTION_STOP = "run.freefall.android.action.STOP"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
@@ -115,6 +117,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     private var shizukuCaptureThread: Thread? = null
     private var lastFrameW = 1
     private var lastFrameH = 1
+    @Volatile private var paused = false
+    private var resumeContinuous = false
+    private var resumeWake = false
     private val wakeStartTimeout = Runnable {
         if (pendingWakeListen) {
             pendingWakeListen = false
@@ -281,9 +286,13 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                prefs.wakeWord = false
+                pauseAgentStateReset()
                 shutdown("已停止")
                 stopSelf()
             }
+            ACTION_PAUSE -> pauseAgent()
+            ACTION_RESUME -> resumeAgent()
             ACTION_START -> startAgent(intent)
             else -> if (!running) stopSelf()
         }
@@ -491,6 +500,9 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             shizukuCaptureRunning = false
             shizukuCaptureThread = null
             useShizukuCapture = false
+            paused = false
+            resumeContinuous = false
+            resumeWake = false
             continuous = false
             continuousBusy = false
             talkActive = false
@@ -594,8 +606,87 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             AgentBus.log("尚未连接到 brain，无法发送")
             return
         }
+        clearPause()
         stopped = false
         c.sendTextRequest(t)
+    }
+
+    private fun pauseAgentStateReset() {
+        paused = false
+        resumeContinuous = false
+        resumeWake = false
+    }
+
+    private fun clearPause() {
+        if (!paused) return
+        paused = false
+        resumeContinuous = false
+        resumeWake = false
+        stopped = false
+        brainLabel = "Listening"
+        brainDetail = null
+        updateWakeLock()
+        refreshLabel()
+    }
+
+    /** Pauses listening/wake/TTS but keeps the brain session and service alive. */
+    fun pauseAgent(detail: String = "已暂停，可在通知中继续或停止") {
+        if (!running || paused) return
+        paused = true
+        resumeContinuous = continuous
+        resumeWake = wakeEnabled || prefs.wakeWord
+        if (continuous) {
+            continuous = false
+            continuousOneShot = false
+            continuousBusy = false
+            main.removeCallbacks(continuousWatchdog)
+            synchronized(gate) { gate.reset(); utterance.clear() }
+            if (recorder?.active == true) recorder?.stop()
+        }
+        if (wakeEnabled || wakeEngine != null) {
+            wakeEnabled = false
+            pendingWakeListen = false
+            restartWakeAfterTts = false
+            continuousOneShot = false
+            main.removeCallbacks(wakeStartTimeout)
+            wakeEngine?.stop()
+            wakeEngine = null
+        }
+        talkActive = false
+        if (recorder?.active == true) recorder?.stop()
+        overlay?.setMicActive(false)
+        runCatching { tts?.stop() }
+        ttsSpeaking = false
+        stopped = true
+        dropPending("user-input", "bad_command: interrupted by the user")
+        brainLabel = "Paused"
+        brainDetail = detail
+        updateWakeLock()
+        refreshLabel()
+        AgentBus.log(if (detail.contains("音量下键")) "已暂停：音量下键连按两次（可在通知中继续）" else "已暂停（可在通知中继续或停止）")
+    }
+
+    /** Resumes the voice mode that was active before pause. */
+    fun resumeAgent() {
+        if (!running || !paused) return
+        val wasContinuous = resumeContinuous
+        val wasWake = resumeWake || prefs.wakeWord
+        paused = false
+        stopped = false
+        resumeContinuous = false
+        resumeWake = false
+        brainLabel = "Listening"
+        brainDetail = null
+        updateWakeLock()
+        refreshLabel()
+        AgentBus.log("已继续")
+        if (wasContinuous) {
+            startContinuousInternal(oneShot = false)
+        } else if (wasWake) {
+            wakeEnabled = true
+            prefs.wakeWord = true
+            armWakeEngine()
+        }
     }
 
     @SuppressLint("WakelockTimeout")
@@ -626,6 +717,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             AgentBus.log("请先在 Freefall 中启动代理")
             return
         }
+        clearPause()
         if (wakeEnabled) stopWakeWord()
         if (continuous) {
             AgentBus.log("连续对话中，直接说话即可（先关闭连续对话再用按住说话）")
@@ -664,6 +756,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     fun startContinuous() {
+        clearPause()
         if (wakeEnabled) stopWakeWord()
         continuousOneShot = false
         startContinuousInternal(oneShot = false)
@@ -713,6 +806,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             AgentBus.log("请先在 Freefall 中启动代理")
             return
         }
+        clearPause()
         if (continuous) stopContinuous()
         val rec = recorder
         if (rec?.active == true) {
@@ -891,39 +985,17 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     fun stopEverything() {
-        stopped = true
-        val wasContinuous = continuous
-        if (continuous) {
-            continuous = false
-            continuousBusy = false
-            main.removeCallbacks(continuousWatchdog)
-            synchronized(gate) { gate.reset(); utterance.clear() }
-        }
-        talkActive = false
+        if (!running) return
         val rec = recorder
-        if (rec?.active == true) {
+        if (rec?.active == true && !continuous) {
             rec.stop()
+            talkActive = false
             overlay?.setMicActive(false)
-            if (!wasContinuous) runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
+            runCatching { client?.sendAudioEnd(lastPointerX, lastPointerY) }
         }
-        runCatching { tts?.stop() }
-        ttsSpeaking = false
-        if (wakeEnabled || wakeEngine != null) {
-            wakeEnabled = false
-            continuousOneShot = false
-            pendingWakeListen = false
-            restartWakeAfterTts = false
-            prefs.wakeWord = false
-            main.removeCallbacks(wakeStartTimeout)
-            wakeEngine?.stop()
-            wakeEngine = null
-        }
-        updateWakeLock()
+        if (paused) return
         dropPending("escape", "bad_command: interrupted by the user")
-        brainLabel = "Paused"
-        brainDetail = "已停止（音量下键 ×2）"
-        refreshLabel()
-        AgentBus.log("已停止：音量下键连按两次")
+        pauseAgent("已暂停（音量下键 ×2）")
     }
 
     fun updateDriveConsent(consent: Boolean) {
@@ -1374,26 +1446,27 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopPi = PendingIntent.getService(
+        fun servicePi(code: Int, action: String): PendingIntent = PendingIntent.getService(
             this,
-            1,
-            Intent(this, FreefallService::class.java).setAction(ACTION_STOP),
+            code,
+            Intent(this, FreefallService::class.java).setAction(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopAction = Notification.Action.Builder(
-            android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat),
-            "暂停 / 停止",
-            stopPi,
-        ).build()
-        return Notification.Builder(this, CHANNEL)
+        val icon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Freehand")
             .setContentText(text)
             .setContentIntent(pi)
-            .addAction(stopAction)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
+        if (paused) {
+            builder.addAction(Notification.Action.Builder(icon, "继续", servicePi(2, ACTION_RESUME)).build())
+        } else {
+            builder.addAction(Notification.Action.Builder(icon, "暂停", servicePi(1, ACTION_PAUSE)).build())
+        }
+        builder.addAction(Notification.Action.Builder(icon, "停止", servicePi(3, ACTION_STOP)).build())
+        return builder.build()
     }
 
     private fun updateNotification(text: String) {

@@ -263,6 +263,7 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- Notification actions are separate: **暂停** stops continuous voice/wake word/TTS and drops pending commands but keeps the service and brain session alive (notification switches to **继续 / 停止**); **继续** restores the previous voice mode; **停止** exits the foreground service (and disables the saved wake toggle).
 - The desktop floating capsule is hidden by default: after starting there is no on-screen status/mic/stop button, only the required foreground notification. Enable **显示桌面悬浮胶囊** in the 权限 tab to show it live. Speech bubbles, confirmations and drawings still use the overlay permission; voice wake word and Volume Down ×2 work without the chip.
 - Background keep-alive (GKD-style): the agent runs as a sticky foreground
   notification, survives swiping the task away (`stopWithTask=false` +
