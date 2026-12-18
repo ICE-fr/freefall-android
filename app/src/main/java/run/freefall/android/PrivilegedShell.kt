@@ -130,6 +130,11 @@ object PrivilegedShell {
         Mode.NONE -> false
     }
 
+    fun clickAt(x: Int, y: Int): Boolean = when (mode()) {
+        Mode.SHIZUKU -> ShizukuUserService.clickAt(x, y)
+        else -> false
+    }
+
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = when (mode()) {
         Mode.ROOT -> exec("input swipe $x1 $y1 $x2 $y2 ${durationMs.toInt().coerceAtLeast(1)}") != null
         Mode.SHIZUKU -> ShizukuUserService.swipe(x1, y1, x2, y2, durationMs)

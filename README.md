@@ -261,6 +261,7 @@ result), and user-facing errors in assistant style; the status pill shows
   `UiAutomation` reflectively and exposes fixed text/key/tap/swipe primitives
   (`ACTION_SET_TEXT` / `KeyEvent` / `injectInputEvent`). `gradle.properties`
   sets `android.useAndroidX=true` for the `androidx.annotation` transitive.
+- Keyboard-overlay guard: when a tap falls inside the IME window (the model cannot see the Baidu keyboard in the frame), the client clicks the underlying app node via accessibility/UiAutomation (e.g. WeChat's 发送 button) or hides the IME and retries, instead of hitting the keyboard's voice key.
 - Typing no longer needs the model's input-box coordinates: `type` locates the focused/editable node (or an input-like candidate by hint/description) across all interactive windows and uses `ACTION_FOCUS`/`ACTION_CLICK`/`ACTION_SET_TEXT`; if no editable node is exposed, it falls back to clicking on-screen keyboard keys through accessibility (ASCII/digits only).
 - On Android the planner is told to use `open "App"` (e.g. `open "短信"`) instead
   of hunting for Home-screen icons; if 5 turns in a row change nothing on screen

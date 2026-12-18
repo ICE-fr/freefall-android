@@ -8,5 +8,7 @@ interface IDeviceControl {
     /** Type text into the focused field (UiAutomation ACTION_SET_TEXT, else keys when the IME is up). */
     boolean inputText(String text, boolean clear) = 4;
     boolean hasFocusedText() = 5;
+    boolean clickAt(int x, int y) = 6;
+    boolean clickText(String text) = 7;
     void destroy() = 16777114;
 }

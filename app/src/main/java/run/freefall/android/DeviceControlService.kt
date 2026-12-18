@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -95,6 +96,117 @@ class DeviceControlService : IDeviceControl.Stub() {
     }
 
     override fun hasFocusedText(): Boolean = withAutomation(false) { a -> findFocusedEditable(a) != null }
+
+    override fun clickAt(x: Int, y: Int): Boolean = withAutomation(false) { a ->
+        val roots = appRoots(a)
+        for (root in roots) {
+            val node = nodeAt(root, x.toFloat(), y.toFloat()) ?: continue
+            if (clickNode(node)) return@withAutomation true
+        }
+        false
+    }
+
+    override fun clickText(text: String): Boolean = withAutomation(false) { a ->
+        val wanted = text.trim()
+        if (wanted.isEmpty()) return@withAutomation false
+        for (root in appRoots(a)) {
+            val node = findText(root, wanted)
+            if (node != null && clickNode(node)) return@withAutomation true
+        }
+        false
+    }
+
+    /** Window roots of real apps, skipping the IME and this app's overlay windows. */
+    private fun appRoots(a: UiAutomation): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        val seen = HashSet<Int>()
+        fun add(root: AccessibilityNodeInfo?, windowType: Int) {
+            if (root == null) return
+            if (windowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return
+            if (root.packageName?.toString() == "run.freefall.android") return
+            if (seen.add(System.identityHashCode(root))) out.add(root)
+        }
+        add(runCatching { a.rootInActiveWindow }.getOrNull(), AccessibilityWindowInfo.TYPE_APPLICATION)
+        try {
+            for (w in a.windows) {
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+                add(runCatching { w.root }.getOrNull(), w.type)
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun nodeAt(root: AccessibilityNodeInfo, x: Float, y: Float): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 1500) {
+            val node = queue.removeFirst()
+            visited++
+            if (runCatching { node.isPassword }.getOrDefault(false)) continue
+            val r = Rect()
+            try { node.getBoundsInScreen(r) } catch (_: Throwable) { continue }
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
+                val area = r.width().toLong() * r.height().toLong()
+                if (visible && area in 1 until bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                queue.add(child)
+            }
+        }
+        return best
+    }
+
+    private fun findText(root: AccessibilityNodeInfo, wanted: String): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 1500) {
+            val node = queue.removeFirst()
+            visited++
+            val text = runCatching { node.text?.toString()?.trim() }.getOrNull().orEmpty()
+            val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull().orEmpty()
+            if (text == wanted || desc == wanted) {
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
+                if (visible) return node
+            }
+            for (i in 0 until node.childCount) {
+                val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                queue.add(child)
+            }
+        }
+        return null
+    }
+
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null) {
+            val editable = isEditable(cur)
+            val clickable = runCatching { cur.isClickable || cur.isCheckable }.getOrDefault(false)
+            if (editable) {
+                runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                return true
+            }
+            if (clickable) {
+                val enabled = runCatching { cur.isEnabled }.getOrDefault(true)
+                if (enabled) {
+                    val ok = runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                    if (ok) return true
+                }
+            }
+            cur = try { cur.parent } catch (_: Throwable) { null }
+        }
+        return false
+    }
 
     override fun inputText(text: String, clear: Boolean): Boolean = withAutomation(false) { a ->
         val field = findFocusedEditable(a)

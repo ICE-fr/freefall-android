@@ -501,7 +501,70 @@ class FreefallAccessibilityService : AccessibilityService() {
     }
 
     /** Tap, double tap, long press, drag and scroll through accessibility gestures. */
+    private fun imeCovers(x: Float, y: Float): Boolean {
+        val wins = try { windows } catch (_: Throwable) { emptyList() }
+        val px = x.toInt()
+        val py = y.toInt()
+        for (w in wins) {
+            if (w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val r = Rect()
+            try { w.getBoundsInScreen(r) } catch (_: Throwable) { continue }
+            if (r.contains(px, py)) return true
+        }
+        return false
+    }
+
+    /** The IME may cover the app UI that the screenshot showed (the model often
+     * clicks a Send button at the bottom-right). Click the underlying app
+     * control through its accessibility node instead of the keyboard key. */
+    private fun clickUnderlyingIme(x: Float, y: Float): Boolean {
+        val wins = try { windows } catch (_: Throwable) { emptyList() }
+        for (w in wins) {
+            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val root = try { w.root } catch (_: Throwable) { null } ?: continue
+            if (root.packageName?.toString() == packageName) continue
+            val node = try { nodeAt(root, x, y) } catch (_: Throwable) { null } ?: continue
+            if (activateNodeOrParent(node)) return true
+        }
+        return false
+    }
+
+    private fun activateNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null) {
+            if (isEditableNode(cur)) {
+                runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                return true
+            }
+            val clickable = runCatching { cur.isClickable || cur.isCheckable }.getOrDefault(false)
+            if (clickable) {
+                val enabled = runCatching { cur.isEnabled }.getOrDefault(true)
+                if (enabled) {
+                    val ok = runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                    if (ok) return true
+                }
+            }
+            cur = try { cur.parent } catch (_: Throwable) { null }
+        }
+        return false
+    }
+
     fun gestureTap(x: Float, y: Float, count: Int = 1, durationMs: Long = 45): Boolean {
+        if (imeCovers(x, y)) {
+            if (clickUnderlyingIme(x, y)) {
+                AgentBus.log("命令：点击落在输入法区域，已改为点击被遮挡控件 (${x.toInt()},${y.toInt()})")
+                return true
+            }
+            if (ShizukuUserService.ready && ShizukuUserService.clickAt(x.toInt(), y.toInt())) {
+                AgentBus.log("命令：点击落在输入法区域，已用 Shizuku 点击被遮挡控件 (${x.toInt()},${y.toInt()})")
+                return true
+            }
+            // Last resort: close the IME and tap the same point on the app.
+            AgentBus.log("命令：点击落在输入法区域且未找到被遮挡控件，先收起输入法再点 (${x.toInt()},${y.toInt()})")
+            globalAction("back")
+            Thread.sleep(280)
+        }
         for (i in 0 until count.coerceIn(1, 3)) {
             val path = Path().apply { moveTo(x, y) }
             if (!gesture(path, durationMs.coerceAtLeast(1))) {

@@ -100,4 +100,14 @@ object ShizukuUserService {
         val s = svc() ?: return false
         return try { s.hasFocusedText() } catch (_: Throwable) { false }
     }
+
+    fun clickAt(x: Int, y: Int): Boolean {
+        val s = svc() ?: return false
+        return try { s.clickAt(x, y) } catch (_: Throwable) { false }
+    }
+
+    fun clickText(text: String): Boolean {
+        val s = svc() ?: return false
+        return try { s.clickText(text) } catch (_: Throwable) { false }
+    }
 }
