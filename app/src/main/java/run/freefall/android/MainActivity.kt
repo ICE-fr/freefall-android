@@ -78,6 +78,7 @@ class MainActivity : Activity(), AgentBus.Listener {
     private lateinit var stopBtn: TextView
     private lateinit var pttBtn: TextView
     private lateinit var continuousBtn: TextView
+    private lateinit var wakeBtn: TextView
     private lateinit var input: EditText
     private lateinit var sendBtn: TextView
     private lateinit var embeddedCheck: CheckBox
@@ -349,6 +350,24 @@ class MainActivity : Activity(), AgentBus.Listener {
                 topMargin = d(8)
             })
             addView(textView("连续对话开启后不用按住：检测到你说话就开始听，停顿后自动发给 brain，回复完自动继续听；再点一次关闭。", 11f, MUTED).apply {
+                setPadding(d(2), d(6), d(2), 0)
+                setLineSpacing(0f, 1.25f)
+            })
+            wakeBtn = action("语音唤醒：关（说「小爱同学」唤醒）", Color.parseColor("#1B2436"), TEXT, BORDER).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setOnClickListener {
+                    val svc = FreefallService.instance
+                    if (svc == null || !AgentBus.state.running) {
+                        AgentBus.log("请先启动代理")
+                        return@setOnClickListener
+                    }
+                    if (AgentBus.state.wake) svc.stopWakeWord() else svc.startWakeWord()
+                }
+            }
+            addView(wakeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = d(8)
+            })
+            addView(textView("语音唤醒离线运行：首次开启会下载约 42 MB 中文模型（Vosk），之后说「小爱同学」即可唤醒并进入一次连续对话；需要保持代理服务运行。", 11f, MUTED).apply {
                 setPadding(d(2), d(6), d(2), 0)
                 setLineSpacing(0f, 1.25f)
             })
@@ -883,6 +902,11 @@ class MainActivity : Activity(), AgentBus.Listener {
         continuousBtn.text = if (state.continuous) "连续对话：开（直接说话，点击关闭）" else "连续对话：关（自动检测说话并发送）"
         continuousBtn.setTextColor(if (state.continuous) Color.WHITE else TEXT)
         continuousBtn.background = rounded(if (state.continuous) ACCENT_SOFT else Color.parseColor("#1B2436"), 12f, if (state.continuous) ACCENT else BORDER)
+        wakeBtn.alpha = if (state.running) 1f else 0.55f
+        wakeBtn.isEnabled = state.running
+        wakeBtn.text = if (state.wake) "语音唤醒：开（说「小爱同学」）" else "语音唤醒：关（说「小爱同学」唤醒）"
+        wakeBtn.setTextColor(if (state.wake) Color.WHITE else TEXT)
+        wakeBtn.background = rounded(if (state.wake) ACCENT_SOFT else Color.parseColor("#1B2436"), 12f, if (state.wake) ACCENT else BORDER)
         input.isEnabled = state.running
         sendBtn.alpha = if (state.running) 1f else 0.45f
     }

@@ -98,6 +98,18 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var spokeErrorInTask = false
     @Volatile private var lastSpokenText = ""
     @Volatile private var lastSpokenAt = 0L
+    // Voice wake word (Vosk offline model) with one-shot listening after wake.
+    private var wakeEngine: WakeWordEngine? = null
+    @Volatile private var wakeEnabled = false
+    @Volatile private var continuousOneShot = false
+    @Volatile private var pendingWakeListen = false
+    @Volatile private var restartWakeAfterTts = false
+    private val wakeStartTimeout = Runnable {
+        if (pendingWakeListen) {
+            pendingWakeListen = false
+            beginWakeListen()
+        }
+    }
     private val continuousWatchdog = Runnable {
         if (continuous && continuousBusy) {
             AgentBus.log("连续对话：等待回复超时，继续监听")
@@ -118,7 +130,17 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         if (id == null || id != currentUtteranceId) return
         ttsSpeaking = false
         synchronized(gate) { gate.reset() }
-        main.post { refreshLabel() }
+        main.post {
+            if (pendingWakeListen) {
+                pendingWakeListen = false
+                beginWakeListen()
+            } else if (restartWakeAfterTts) {
+                restartWakeAfterTts = false
+                armWakeEngine()
+            } else {
+                refreshLabel()
+            }
+        }
     }
 
     private fun onTtsInit(status: Int) {
@@ -440,6 +462,13 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             continuousBusy = false
             talkActive = false
             ttsSpeaking = false
+            wakeEnabled = false
+            continuousOneShot = false
+            pendingWakeListen = false
+            restartWakeAfterTts = false
+            runCatching { wakeEngine?.stop() }
+            wakeEngine = null
+            main.removeCallbacks(wakeStartTimeout)
             runCatching { tts?.stop() }
             main.removeCallbacks(continuousWatchdog)
             synchronized(gate) { gate.reset(); utterance.clear() }
@@ -497,6 +526,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
             AgentBus.log("请先在 Freefall 中启动代理")
             return
         }
+        if (wakeEnabled) stopWakeWord()
         if (continuous) {
             AgentBus.log("连续对话中，直接说话即可（先关闭连续对话再用按住说话）")
             return
@@ -534,6 +564,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     }
 
     fun startContinuous() {
+        if (wakeEnabled) stopWakeWord()
+        continuousOneShot = false
+        startContinuousInternal(oneShot = false)
+    }
+
+    private fun startContinuousInternal(oneShot: Boolean) {
         if (!running) {
             AgentBus.log("请先在 Freefall 中启动代理")
             return
@@ -541,12 +577,14 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         val c = client
         if (c == null || c.session == null || c.closed) {
             AgentBus.log("尚未连接到 brain，无法开启连续对话")
+            if (oneShot) armWakeEngine()
             return
         }
         val rec = recorder ?: return
         if (continuous) return
         if (rec.active) {
             AgentBus.log("正在按住说话，松开后再开启连续对话")
+            if (oneShot) armWakeEngine()
             return
         }
         stopped = false
@@ -554,21 +592,111 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         synchronized(gate) { gate.reset(); utterance.clear() }
         continuousBusy = false
         audioSeq.set(0)
+        continuousOneShot = oneShot
         continuous = true
         if (!rec.start()) {
             continuous = false
+            continuousOneShot = false
+            if (oneShot) armWakeEngine()
             return
         }
         overlay?.setMicActive(true)
         brainLabel = "Listening"
         brainDetail = null
         refreshLabel()
-        AgentBus.log("连续对话已开启：直接说话，停顿后自动发送")
+        AgentBus.log(if (oneShot) "语音唤醒：在，请说" else "连续对话已开启：直接说话，停顿后自动发送")
+    }
+
+    fun startWakeWord() {
+        if (!running) {
+            AgentBus.log("请先在 Freefall 中启动代理")
+            return
+        }
+        if (continuous) stopContinuous()
+        val rec = recorder
+        if (rec?.active == true) {
+            AgentBus.log("正在按住说话，松开后再开启语音唤醒")
+            return
+        }
+        if (wakeEnabled) return
+        stopped = false
+        continuousOneShot = false
+        pendingWakeListen = false
+        restartWakeAfterTts = false
+        wakeEnabled = true
+        refreshLabel()
+        AgentBus.log("语音唤醒已开启（唤醒词：小爱同学），正在准备离线中文模型…")
+        armWakeEngine()
+    }
+
+    fun stopWakeWord() {
+        if (!wakeEnabled && wakeEngine == null) return
+        wakeEnabled = false
+        pendingWakeListen = false
+        restartWakeAfterTts = false
+        continuousOneShot = false
+        main.removeCallbacks(wakeStartTimeout)
+        wakeEngine?.stop()
+        wakeEngine = null
+        if (!continuous) overlay?.setMicActive(false)
+        refreshLabel()
+        AgentBus.log("语音唤醒已关闭")
+    }
+
+    private fun armWakeEngine() {
+        if (!wakeEnabled || !running || stopped || continuous || wakeEngine?.active == true) return
+        val eng = WakeWordEngine(
+            context = applicationContext,
+            onReady = {
+                main.post {
+                    if (wakeEnabled) {
+                        AgentBus.log("语音唤醒已就绪：直接说「小爱同学」")
+                        refreshLabel()
+                    }
+                }
+            },
+            onWake = { phrase -> main.post { onWakeWord(phrase) } },
+            onError = { msg ->
+                main.post {
+                    if (wakeEnabled) {
+                        AgentBus.log("语音唤醒失败：$msg")
+                        stopWakeWord()
+                        AgentBus.update { it.copy(error = "语音唤醒失败：$msg") }
+                    }
+                }
+            },
+        )
+        wakeEngine = eng
+        eng.start()
+        refreshLabel()
+    }
+
+    private fun onWakeWord(phrase: String) {
+        if (!wakeEnabled || !running) return
+        AgentBus.log("语音唤醒：听到「$phrase」")
+        wakeEngine?.stop()
+        wakeEngine = null
+        pendingWakeListen = true
+        if (speakReplies && ttsReady) {
+            speakOut("在", "唤醒")
+            main.removeCallbacks(wakeStartTimeout)
+            main.postDelayed(wakeStartTimeout, 1500)
+        } else {
+            pendingWakeListen = false
+            beginWakeListen()
+        }
+        refreshLabel()
+    }
+
+    private fun beginWakeListen() {
+        if (!wakeEnabled || !running || stopped || continuous) return
+        startContinuousInternal(oneShot = true)
     }
 
     fun stopContinuous() {
         if (!continuous) return
         continuous = false
+        continuousOneShot = false
         continuousBusy = false
         talkActive = false
         main.removeCallbacks(continuousWatchdog)
@@ -634,6 +762,21 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         continuousBusy = false
         main.removeCallbacks(continuousWatchdog)
         synchronized(gate) { gate.reset(); utterance.clear() }
+        if (continuousOneShot) {
+            continuousOneShot = false
+            continuous = false
+            val rec = recorder
+            if (rec?.active == true) rec.stop()
+            overlay?.setMicActive(false)
+            brainLabel = "Idle"
+            brainDetail = null
+            refreshLabel()
+            if (wakeEnabled) {
+                if (ttsSpeaking) restartWakeAfterTts = true
+                else armWakeEngine()
+            }
+            return
+        }
         brainLabel = "Listening"
         brainDetail = null
         refreshLabel()
@@ -657,6 +800,15 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         }
         runCatching { tts?.stop() }
         ttsSpeaking = false
+        if (wakeEnabled || wakeEngine != null) {
+            wakeEnabled = false
+            continuousOneShot = false
+            pendingWakeListen = false
+            restartWakeAfterTts = false
+            main.removeCallbacks(wakeStartTimeout)
+            wakeEngine?.stop()
+            wakeEngine = null
+        }
         dropPending("escape", "bad_command: interrupted by the user")
         brainLabel = "Paused"
         brainDetail = "已停止（音量下键 ×2）"
@@ -680,7 +832,11 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
 
     private val overlayCallbacks = object : OverlayController.Callbacks {
         override fun onMicDown() {
-            if (continuous) stopContinuous() else startTalk()
+            if (continuous) stopContinuous()
+            else {
+                if (wakeEnabled) stopWakeWord()
+                startTalk()
+            }
         }
 
         override fun onMicUp() {
@@ -709,12 +865,13 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         val shown = when {
             ttsSpeaking -> "Speaking"
             continuous -> if (continuousBusy) brainLabel.ifEmpty { "Thinking" } else "Listening"
+            wakeEnabled && !pendingWakeListen -> "Listening"
             recorder?.active == true -> "Listening"
             brainLabel.isNullOrEmpty() || brainLabel == "Listening" -> "Idle"
             else -> brainLabel
         }
         overlay?.setLabel(shown, brainDetail)
-        AgentBus.update { it.copy(label = shown, detail = brainDetail, continuous = continuous) }
+        AgentBus.update { it.copy(label = shown, detail = brainDetail, continuous = continuous, wake = wakeEnabled) }
         updateNotification("$shown${brainDetail?.let { d -> " · $d" } ?: ""}")
     }
 

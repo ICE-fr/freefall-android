@@ -78,6 +78,8 @@ dependencies {
     // Optional privileged shell (input / uiautomator) when Shizuku is running.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Offline wake word (Vosk small Chinese model downloaded on first use).
+    implementation("com.alphacephei:vosk-android:0.3.75")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

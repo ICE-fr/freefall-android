@@ -132,7 +132,15 @@ The app has four bottom tabs:
      --stt openai:gpt-4o-mini-transcribe
    ```
 
-4. Voice replies are spoken in Chinese by default (like a phone assistant):
+4. Optional **语音唤醒** (wake word) on the 运行 tab: the first enable downloads
+   a ~42 MB offline Chinese Vosk model (`vosk-model-small-cn-0.22`) into app
+   files; say 「小爱同学」 (or 「小爱小爱」/「嗨小爱」) to wake. It speaks
+   "在", listens to one utterance, runs it through the brain, speaks the reply
+   and returns to wake standby. Detection is fully on-device; the foreground
+   service (mic + capture) must stay running, which costs battery. The kill
+   switch also turns wake word off.
+
+5. Voice replies are spoken in Chinese by default (like a phone assistant):
    the **语音播报** checkbox in **权限** turns system TTS on/off for replies,
    operation results and errors. On Android the brain also keeps a rolling
    conversation history (last 12 turns, one hour) and answers chat/questions
@@ -229,6 +237,11 @@ result), and user-facing errors in assistant style; the status pill shows
 - Push-to-talk transcription needs a hosted STT key (`openai:…`, `deepseek:asr`,
   …); local models (`parakeet`, `whisper-local`) need `onnxruntime`, which is
   not bundled.
+- Wake word uses the small Vosk Chinese model (~42 MB first-use download; adds
+  ~20 MB of native libs to the APK), has no low-power DSP and runs continuously
+  while armed, so expect battery use; accuracy depends on noise. Re-arm after a
+  service restart. Wake audio stays on-device; the command after waking still
+  goes to the brain's STT.
 - Voice playback uses Android's system TextToSpeech engine (Chinese voice when
   installed). If the phone has no Chinese TTS voice/data, replies may be read
   with the default locale or be silent; this is not a cloud neural voice.
