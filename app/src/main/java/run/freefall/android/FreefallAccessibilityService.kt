@@ -44,6 +44,7 @@ class FreefallAccessibilityService : AccessibilityService() {
         fun onForegroundChanged(app: String, pkg: String, focusRole: String?, focusTitle: String?)
         fun onStopGesture()
         fun onAccessibilityReadyChanged(ready: Boolean)
+        fun onGestureState(active: Boolean) {}
     }
 
     companion object {
@@ -279,24 +280,33 @@ class FreefallAccessibilityService : AccessibilityService() {
         val ok = AtomicBoolean(false)
         main.post {
             try {
+                listener?.onGestureState(true)
                 val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
                 val gd = GestureDescription.Builder().addStroke(stroke).build()
                 val accepted = dispatchGesture(gd, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         ok.set(true)
+                        listener?.onGestureState(false)
                         latch.countDown()
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        listener?.onGestureState(false)
                         latch.countDown()
                     }
                 }, null)
-                if (!accepted) latch.countDown()
+                if (!accepted) {
+                    listener?.onGestureState(false)
+                    latch.countDown()
+                }
             } catch (_: Throwable) {
+                listener?.onGestureState(false)
                 latch.countDown()
             }
         }
-        return latch.await(durationMs + 2500, TimeUnit.MILLISECONDS) && ok.get()
+        val done = latch.await(durationMs + 2500, TimeUnit.MILLISECONDS)
+        if (!done) main.post { listener?.onGestureState(false) }
+        return done && ok.get()
     }
 
     private fun <T> runOnMainAndWait(timeoutMs: Long = 2000, block: () -> T): T? {

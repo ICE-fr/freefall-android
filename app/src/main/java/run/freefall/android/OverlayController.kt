@@ -77,6 +77,7 @@ class OverlayController(
     private var chipMic: TextView? = null
     private var chipLabel: String = "Idle"
     private var chipDetail: String? = null
+    private var chipPassThrough = false
     private var bubble: TextView? = null
     private var bubbleHide: Runnable? = null
     private var confirm: LinearLayout? = null
@@ -130,9 +131,23 @@ class OverlayController(
         confirm = null
         chip?.let { runCatching { wm.removeView(it) } }
         chip = null
+        chipPassThrough = false
         drawView?.let { runCatching { wm.removeView(it) } }
         drawView = null
         attached = false
+    }
+
+    /** While true, taps pass through the status chip to the app underneath. */
+    fun setChipPassThrough(passThrough: Boolean) {
+        onMain {
+            val c = chip ?: return@onMain
+            val lp = chipLp ?: return@onMain
+            if (chipPassThrough == passThrough) return@onMain
+            chipPassThrough = passThrough
+            val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.flags = if (passThrough) lp.flags or flag else lp.flags and flag.inv()
+            runCatching { wm.updateViewLayout(c, lp) }
+        }
     }
 
     val isAttached: Boolean get() = attached

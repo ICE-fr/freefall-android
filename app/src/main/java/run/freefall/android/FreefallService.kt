@@ -68,7 +68,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         Thread(r, "freefall-exec").apply { isDaemon = true }
     }
 
-    private val frames = FrameMappings(16)
+    private val frames = FrameMappings(512)
     private val queueLock = Any()
     private val queue = ArrayDeque<WireCommand>()
     private var draining = false
@@ -95,6 +95,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
     @Volatile private var activeTaskId = ""
     @Volatile private var lastResultTaskId = ""
     @Volatile private var saidInTask = false
+    @Volatile private var spokeErrorInTask = false
     @Volatile private var lastSpokenText = ""
     @Volatile private var lastSpokenAt = 0L
     private val continuousWatchdog = Runnable {
@@ -134,14 +135,55 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            val zh = Locale.SIMPLIFIED_CHINESE
-            if (t.isLanguageAvailable(zh) >= TextToSpeech.LANG_AVAILABLE) t.language = zh
+            t.setSpeechRate(1.0f)
+            val zh = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINA, Locale.CHINESE)
+                .firstOrNull { t.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+            if (zh != null) t.language = zh
+            AgentBus.log("TTS 就绪：${t.defaultEngine ?: "默认引擎"}，语言 ${t.language.toLanguageTag()}")
+        }
+    }
+
+    /** Brain runtime strings are English; speak the known ones in Chinese (小爱同学式). */
+    private fun localizeSpeech(raw: String): String {
+        val s = raw.trim()
+        Regex("^Stopped after (\\d+) turns? without finishing$").find(s)?.let {
+            return "尝试了${it.groupValues[1]}轮仍未完成，已停止"
+        }
+        return when {
+            s == "Task stopped: command failed or denied" -> "操作失败或被拒绝，任务已停止"
+            s == "Task stopped: stopped" || s == "Task stopped" -> "任务已停止"
+            s == "command failed or denied" -> "操作失败或被拒绝"
+            s.startsWith("Task stopped: ") -> "任务已停止：" + localizeSpeech(s.removePrefix("Task stopped: "))
+            s.startsWith("Task exceeded its time limit") -> "任务超时，已停止"
+            s.startsWith("Stopped: the same actions kept repeating") -> "相同操作反复执行没有进展，已停止"
+            s.startsWith("Task ended without verification") -> "任务结束，但未能确认结果"
+            s.startsWith("Task failed") -> "任务失败" + if (s.contains(":")) "，请查看日志" else ""
+            s.startsWith("Model call failed") -> "模型调用失败，请检查网络或设置"
+            s.contains("No key for") && s.contains("speech") -> "缺少语音识别密钥，请在设置里填写"
+            s.contains("permission is not granted") -> "缺少权限，请到权限页授权"
+            s.matches(Regex("^“.*” did not run: .*")) -> {
+                val reason = s.substringAfter("did not run:").trim()
+                "操作未能执行：" + when {
+                    reason.contains("no app or folder") -> "没有找到对应的应用"
+                    reason.contains("only HTTP") -> "只支持网页链接或邮箱地址"
+                    reason.contains("check the link") -> "请检查链接或邮箱地址"
+                    reason.contains("screen changed") -> "屏幕内容已变化，请重试"
+                    reason.contains("safety gate") -> "被安全策略拦截"
+                    reason.contains("mode") || reason.contains("guide") -> "当前模式不允许执行"
+                    else -> "操作失败或被拒绝"
+                }
+            }
+            s.startsWith("instant:") -> when {
+                s.contains("(ok)") -> "操作已完成"
+                else -> "操作未能执行"
+            }
+            else -> s
         }
     }
 
     /** Speaks a reply, operation result or error through the system TTS (assistant-style voice). */
     private fun speakOut(text: String, kind: String) {
-        val t = text.trim()
+        val t = localizeSpeech(text)
         if (t.isEmpty() || !speakReplies || !ttsReady) return
         // A failed task emits both an error and a task outcome with the same text.
         val now = SystemClock.elapsedRealtime()
@@ -728,6 +770,12 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
         AgentBus.log(if (ready) "无障碍服务已连接" else "无障碍服务已断开")
     }
 
+    override fun onGestureState(active: Boolean) {
+        // While the agent taps/swipes, let touches pass through the overlay chip
+        // so it cannot steal the tap (or turn continuous mode off by accident).
+        overlay?.setChipPassThrough(active)
+    }
+
     // ------------------------------------------------------------ brain listener
 
     override fun onOpen() {
@@ -791,6 +839,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     activeTaskId = taskId
                     lastResultTaskId = ""
                     saidInTask = false
+                    spokeErrorInTask = false
                 }
                 if (continuous && !continuousBusy) {
                     continuousBusy = true
@@ -802,7 +851,7 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                 // Speak the outcome unless the brain already gave a say reply for this task.
                 if (taskId != lastResultTaskId) {
                     lastResultTaskId = taskId
-                    if (!saidInTask) note?.let { speakOut(it, "结果") }
+                    if (!saidInTask && !spokeErrorInTask) note?.let { speakOut(it, "结果") }
                     saidInTask = false
                 }
                 if (continuous) main.post { continuousTurnDone() }
@@ -860,7 +909,10 @@ class FreefallService : Service(), BrainListener, ScreenCapture.Listener, Freefa
                     message.contains("Still transcribing", ignoreCase = true)
                 )
             )
-        if (!quiet) speakOut(message, "错误")
+        if (!quiet) {
+            spokeErrorInTask = true
+            speakOut(message, "错误")
+        }
         // No speech / transcription failures never start a task, so resume listening here.
         if (code in setOf("audio", "audio_busy", "audio_empty", "speech_fallback")) {
             main.post { continuousTurnDone() }

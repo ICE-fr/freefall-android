@@ -51,8 +51,8 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
-TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
-HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+TASK_HISTORY = 12  # earlier requests and how they ended, for follow-ups ("that game", "under that")
+HISTORY_TTL_S = 60 * 60  # an earlier task is context for an hour
 MAX_MEMORY_CHARS = 2000
 
 
@@ -1055,14 +1055,15 @@ class Session:
         none with Memory off, none from another mode, none older than
         HISTORY_TTL_S. Whatever no longer counts is dropped for good."""
         now = self.clock.now()
-        if not self.memory:
+        if not self.memory and self.platform != "android":
             self._history.clear()
         self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
         return [(q, a, user) for _, _, q, a, user in self._history]
 
     def remember(self, t, outcome):
-        """Keep a finished acting task for follow-ups, only while Memory is on."""
-        if not self.memory:
+        """Keep a finished acting task for follow-ups, only while Memory is on
+        (Android keeps a rolling conversation history for multi-turn chat)."""
+        if not self.memory and self.platform != "android":
             self._history.clear()
             return
         _ = self.history  # expire first
@@ -1247,6 +1248,12 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
+                if self.platform == "android" and result.status in ("done", "asked"):
+                    summary = (result.summary or "").strip()
+                    if said and summary and summary != said and summary not in said:
+                        outcome = f"{said}（{summary}）"
+                    elif said:
+                        outcome = said
                 if result.status != "done":
                     outcome = (
                         f"not finished ({result.status}); {outcome}"

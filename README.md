@@ -132,9 +132,12 @@ The app has four bottom tabs:
      --stt openai:gpt-4o-mini-transcribe
    ```
 
-4. Voice replies are spoken by default (like a phone assistant): the **语音播报**
-   checkbox in **权限** turns system TTS on/off for replies, operation results
-   and errors. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
+4. Voice replies are spoken in Chinese by default (like a phone assistant):
+   the **语音播报** checkbox in **权限** turns system TTS on/off for replies,
+   operation results and errors. On Android the brain also keeps a rolling
+   conversation history (last 12 turns, one hour) and answers chat/questions
+   with spoken `say` text without touching the phone; built-in brain status
+   messages are localized to Chinese before they are spoken. Hold **按住说话** (in the app or on the overlay chip) to talk; release to
    send. Or tap **连续对话** for hands-free multi-turn voice: the mic stays
    open, local voice-activity detection sends each utterance when you stop
    speaking, waits for the brain's turn, then listens again (paused while the
@@ -247,6 +250,10 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- The frame mapping ring keeps the last 512 frames (about 50 s at max capture
+  rate) so a model's planning frame is still resolvable after slow model calls;
+  the status chip becomes touch-through while the agent dispatches a gesture
+  so it cannot steal the tap or toggle continuous mode.
 - The `timer` / `alarm` system UI behaviour depends on the clock app; Honor
   saves them silently (`EXTRA_SKIP_UI=true`).
 
