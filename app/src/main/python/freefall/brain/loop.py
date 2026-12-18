@@ -510,6 +510,7 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._no_change_turns = 0  # Android: turns in a row whose actions changed nothing on screen
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -2033,6 +2034,21 @@ class Brain:
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
             )
+        if resolve_platform(self.cfg.platform) == "android":
+            if moved:
+                self._no_change_turns = 0
+            else:
+                self._no_change_turns += 1
+                if self._no_change_turns >= 5:
+                    result.status = "stuck"
+                    result.error = "连续 5 轮操作都没有让屏幕发生变化，已停止（避免重复执行相同命令）"
+                    return True
+                if self._no_change_turns == 3:
+                    self.feedback.append(
+                        "Your last 3 turns did not change the screen at all: " + "; ".join(acts)
+                        + '. Stop repeating the same actions; try a different way (for example open "App name" '
+                        "instead of pressing Home and clicking icons), or say what is blocking you."
+                    )
         return False
 
     async def _replan_watch(self, request_t: float) -> None:

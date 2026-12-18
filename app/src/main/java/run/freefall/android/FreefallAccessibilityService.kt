@@ -449,6 +449,10 @@ class FreefallAccessibilityService : AccessibilityService() {
             "camera", "相机", "相機" -> listOf("camera")
             "phone", "dialer", "电话", "電話", "拨号" -> listOf("dialer", "phone")
             "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> listOf("clock", "alarm")
+            "sms", "mms", "messages", "messaging", "短信", "信息", "消息", "訊息" ->
+                listOf("mms", "messaging", "sms", "message")
+            "wechat", "weixin", "微信" -> listOf("tencent.mm")
+            "contacts", "联系人", "聯絡人", "通讯录", "通訊錄" -> listOf("contacts", "dialer")
             else -> null
         }
         if (aliasKeywords != null) {
@@ -463,6 +467,10 @@ class FreefallAccessibilityService : AccessibilityService() {
                 "camera", "相机", "相機" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
                 "phone", "dialer", "电话", "電話", "拨号" -> Intent(Intent.ACTION_DIAL)
                 "clock", "alarm", "时钟", "時鐘", "闹钟", "鬧鐘" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                "sms", "mms", "messages", "messaging", "短信", "信息", "消息", "訊息" ->
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+                "contacts", "联系人", "聯絡人", "通讯录", "通訊錄" ->
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CONTACTS)
                 else -> null
             }
             if (aliasIntent != null) {

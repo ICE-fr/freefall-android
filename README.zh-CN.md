@@ -56,6 +56,7 @@ Python 部分位于 `app/src/main/python/`：
 | `volume` | `AudioManager`（媒体音量） | 百分比或 up/down/mute |
 | `brightness` | `Settings.System.SCREEN_BRIGHTNESS`（手动模式） | 特殊权限 `WRITE_SETTINGS`（在「权限」Tab 授权） |
 | `flashlight` | `CameraManager.setTorchMode` | 无需权限 |
+| `open "应用"` | launcher intent / `CATEGORY_APP_MESSAGING` 等别名 | 直接打开或切换应用（如 `open "短信"` → 信息） |
 
 只打包了 `freefall serve` 运行时需要的依赖：`websockets==15.0.1`、`httpx==0.29.0`（以及 `anyio`、`httpcore`、`h11`、`idna`、`certifi`）、`pillow==11.0.0`（Chaquopy 的 Python 3.13 索引中可用的 Pillow Android wheel）。`mcp`/`pydantic`（MCP server 命令）、`cryptography`（更新器）、`onnxruntime`（本地 Parakeet/Whisper 语音识别）没有打包。
 
@@ -138,6 +139,7 @@ Python 部分位于 `app/src/main/python/`：
 - `sms` 把文本交给 `SmsManager`，没有送达回执；返回 `ok` 只代表已提交给短信栈，不代表已送达。短信内容上限 1000 字符，号码会校验格式（`[0-9+*#()\- ]`，至少两位数字）。
 - `brightness` 先写亮度值再切手动模式，因为部分 ROM（荣耀/华为）在模式切换时会恢复自己的滑块值。
 - `timer` / `alarm` 的系统界面行为取决于时钟应用；荣耀会静默保存（`EXTRA_SKIP_UI=true`）。
+- Android 上会提示 planner 用 `open "应用"`（例如 `open "短信"`）直接打开应用，不要在主屏上找图标反复点击；如果连续 5 轮操作都没有让屏幕发生变化，任务会以 stuck 停止，而不是重复点到 max_turns。
 - 帧映射环形缓冲保留最近 512 帧（最高采集速率约 50 秒），避免模型思考较久、屏幕又在变化时出现 `no_frame_mapping`；代理执行手势期间状态胶囊会临时变为触摸穿透，避免抢走点击或误触关闭连续对话。
 - 连续对话的语音活动检测在本机用固定 RMS 下限（并对稳定背景噪声自适应）实现，没有回声消除：环境很吵时可能触发空句（brain 返回 `audio` “No speech heard”，应用自动继续监听），约 0.8 秒以上的停顿会把一句话拆成两轮。它不是上游的 realtime Live 模式：回复仍然是 `say` 文本（可选 TTS 朗读），不是流式音频。
 

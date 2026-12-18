@@ -250,6 +250,9 @@ result), and user-facing errors in assistant style; the status pill shows
   optional TTS), not streaming audio.
 - `brightness` is written before switching to manual mode because some ROMs
   (Honor/Huawei) restore their own slider value when the mode changes.
+- On Android the planner is told to use `open "App"` (e.g. `open "短信"`) instead
+  of hunting for Home-screen icons; if 5 turns in a row change nothing on screen
+  the run stops as stuck instead of repeating the same clicks until max_turns.
 - The frame mapping ring keeps the last 512 frames (about 50 s at max capture
   rate) so a model's planning frame is still resolvable after slow model calls;
   the status chip becomes touch-through while the agent dispatches a gesture
